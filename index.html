@@ -146,6 +146,7 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
           <div class="menu-list" id="menuList" hidden>
             <button id="backupBtn">Download backup (.zip)</button>
             <button id="csvBtn">Download spreadsheet (.csv)</button>
+            <button id="tidyAllBtn">Straighten all card photos</button>
             <button id="lockBtn">Lock AmCard</button>
           </div>
         </div>
@@ -356,11 +357,45 @@ function factRow(label, value, kind){
   if (href){ const a=document.createElement("a"); a.className="btn"; a.href=href; if(kind==="url"){a.target="_blank";a.rel="noopener";} a.textContent = kind==="tel"?"Call":kind==="email"?"Email":"Open"; acts.append(a); }
   r.append(left,acts); return r;
 }
+async function tidyPhotos(list, st){
+  const cards=list.filter(c=>c.imageUrl); let done=0;
+  for (let s=0;s<cards.length;s+=5){
+    const part=cards.slice(s,s+5);
+    if (st) st.textContent=`Straightening photos ${s+1}–${s+part.length} of ${cards.length}…`;
+    // Fetch as a blob so the canvas can be read back (a cached <img> copy may lack CORS headers).
+    const srcs=await Promise.all(part.map(async c=>{
+      const r=await fetch(c.imageUrl); if (!r.ok) throw new Error("Couldn't load a card photo.");
+      const url=URL.createObjectURL(await r.blob());
+      try { const i=await loadImage(url); return draw(i,0,0,i.naturalWidth,i.naturalHeight,1568); } finally { URL.revokeObjectURL(url); }
+    }));
+    const { cards: got } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"corners",images:srcs.map(c=>({media_type:"image/jpeg",data:b64(c)}))})});
+    const payload=part.map((c,k)=>{
+      const photo=cardPhoto(srcs[k], got[k]?.corners, ()=>srcs[k]);
+      const r={id:c.id,confidence:c.confidence||"high",image:b64(photo,.82)}; for (const [f] of FIELDS) r[f]=clean(c[f]); return r;
+    });
+    await api("/cards",{method:"PUT",body:JSON.stringify({cards:payload})});
+    done+=part.length;
+  }
+  await loadCards();
+  return done;
+}
+$("tidyAllBtn").onclick=async()=>{
+  const st=$("listStatus"); st.classList.remove("err");
+  try { const n=await tidyPhotos(state.cards, st); st.textContent=n?`Straightened ${n} photo${n>1?"s":""}.`:"No card photos to straighten."; }
+  catch(e){ if (e.message!=="locked"){ st.textContent="Couldn't straighten: "+e.message; st.classList.add("err"); } }
+};
 function renderDetail(){
   const c=state.cards.find(x=>x.id===state.open); const body=$("detailBody"); body.replaceChildren();
   if (!c){ $("detailSheet").hidden=true; state.open=null; return; }
   $("detailEdit").textContent = state.editing ? "Cancel" : "Edit";
-  if (c.imageUrl){ const im=document.createElement("img"); im.className="cardimg"; im.src=c.imageUrl; im.alt="Photo of the card"; body.append(im); }
+  if (c.imageUrl){
+    const im=document.createElement("img"); im.className="cardimg"; im.src=c.imageUrl; im.alt="Photo of the card"; body.append(im);
+    if (!state.editing){
+      const t=document.createElement("button"); t.className="ghost"; t.style.justifySelf="start"; t.textContent="Straighten photo";
+      t.onclick=async()=>{ t.disabled=true; t.textContent="Straightening…"; try { await tidyPhotos([c]); toast("Photo straightened"); } catch(e){ if (e.message!=="locked") toast("Couldn't straighten: "+e.message); t.disabled=false; t.textContent="Straighten photo"; } };
+      body.append(t);
+    }
+  }
   else { const n=document.createElement("div"); n.className="noimg"; n.textContent="No photo for this card (saved before AmCard kept card photos)."; body.append(n); }
   if (state.editing){ body.append(editForm(c, { onSave: async (card)=>{ await saveCards([card]); state.editing=false; renderDetail(); }, onDelete: ()=>deleteCard(c) })); return; }
   const who=document.createElement("div"); who.className="who";
@@ -456,6 +491,103 @@ function cropBox(img, box, pad){
 }
 const b64 = (canvas,q=.88) => canvas.toDataURL("image/jpeg",q).split(",")[1];
 
+/* ---------- photo cleanup: straighten (perspective) and fix lighting ---------- */
+// corners: 8 fractions x1,y1..x4,y4 = card's top-left, top-right, bottom-right, bottom-left (as its text reads upright).
+function quadOk(q){
+  if (!Array.isArray(q) || q.length!==8 || !q.every(v=>Number.isFinite(+v) && v>=-0.05 && v<=1.05)) return false;
+  const P=[0,1,2,3].map(i=>[+q[2*i],+q[2*i+1]]);
+  let sign=0, area=0;
+  for (let i=0;i<4;i++){
+    const a=P[i], b=P[(i+1)%4], c=P[(i+2)%4];
+    const cr=(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);
+    if (Math.abs(cr)<1e-6) return false;
+    if (!sign) sign=Math.sign(cr); else if (Math.sign(cr)!==sign) return false;
+    area += a[0]*b[1]-b[0]*a[1];
+  }
+  return Math.abs(area/2) > 0.03;
+}
+// Solve the 3x3 homography that maps destination (dx,dy) to source (sx,sy).
+function homography(dst, src){
+  const A=[], B=[];
+  for (let i=0;i<4;i++){
+    const [x,y]=dst[i], [u,v]=src[i];
+    A.push([x,y,1,0,0,0,-u*x,-u*y]); B.push(u);
+    A.push([0,0,0,x,y,1,-v*x,-v*y]); B.push(v);
+  }
+  for (let c=0;c<8;c++){ // Gaussian elimination with partial pivoting
+    let m=c; for (let r=c+1;r<8;r++) if (Math.abs(A[r][c])>Math.abs(A[m][c])) m=r;
+    [A[c],A[m]]=[A[m],A[c]]; [B[c],B[m]]=[B[m],B[c]];
+    for (let r=0;r<8;r++){ if (r===c) continue; const f=A[r][c]/A[c][c]; for (let k=c;k<8;k++) A[r][k]-=f*A[c][k]; B[r]-=f*B[c]; }
+  }
+  return B.map((b,i)=>b/A[i][i]).concat(1);
+}
+const CARD_RATIOS=[85/55, 90/50, 3.5/2, 91/55, 90/54];
+function warpCard(src, q, longSide=1200){
+  let P=[0,1,2,3].map(i=>[q[2*i]*src.width, q[2*i+1]*src.height]);
+  // Pull the corners in by 1% so no sliver of table shows along the edges.
+  const cx=P.reduce((a,p)=>a+p[0],0)/4, cy=P.reduce((a,p)=>a+p[1],0)/4;
+  P=P.map(([x,y])=>[x+(cx-x)*.012, y+(cy-y)*.012]);
+  const d=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+  let W=(d(P[0],P[1])+d(P[3],P[2]))/2, H=(d(P[0],P[3])+d(P[1],P[2]))/2;
+  // Snap to a standard business-card shape when close: perspective makes measured sides slightly off.
+  const r=Math.max(W,H)/Math.min(W,H);
+  let best=CARD_RATIOS.reduce((a,b)=>Math.abs(b-r)<Math.abs(a-r)?b:a);
+  const ratio = Math.abs(best-r)/r < .1 ? best : r;
+  const sc=Math.min(longSide/Math.max(W,H), 1.6);
+  if (W>=H){ W=Math.round(Math.max(W,H)*sc); H=Math.round(W/ratio); } else { H=Math.round(Math.max(W,H)*sc); W=Math.round(H/ratio); }
+  const h=homography([[0,0],[W,0],[W,H],[0,H]], P);
+  const si=src.getContext("2d").getImageData(0,0,src.width,src.height), sd=si.data, sw=src.width, sh=src.height;
+  const out=document.createElement("canvas"); out.width=W; out.height=H;
+  const oi=out.getContext("2d").createImageData(W,H), od=oi.data;
+  for (let y=0;y<H;y++){
+    for (let x=0;x<W;x++){
+      const z=h[6]*x+h[7]*y+h[8], u=(h[0]*x+h[1]*y+h[2])/z, v=(h[3]*x+h[4]*y+h[5])/z;
+      const x0=Math.max(0,Math.min(sw-2,Math.floor(u))), y0=Math.max(0,Math.min(sh-2,Math.floor(v)));
+      const fx=Math.max(0,Math.min(1,u-x0)), fy=Math.max(0,Math.min(1,v-y0));
+      const i00=(y0*sw+x0)*4, i10=i00+4, i01=i00+sw*4, i11=i01+4, o=(y*W+x)*4;
+      for (let c=0;c<3;c++){
+        od[o+c]=(sd[i00+c]*(1-fx)+sd[i10+c]*fx)*(1-fy)+(sd[i01+c]*(1-fx)+sd[i11+c]*fx)*fy;
+      }
+      od[o+3]=255;
+    }
+  }
+  out.getContext("2d").putImageData(oi,0,0);
+  return out;
+}
+// Lighting: neutralise the colour cast from the card's light background, then stretch contrast.
+function enhance(canvas){
+  const ctx=canvas.getContext("2d"), im=ctx.getImageData(0,0,canvas.width,canvas.height), d=im.data, n=d.length/4;
+  const L=new Uint8Array(n), hist=new Uint32Array(256);
+  for (let i=0,j=0;i<d.length;i+=4,j++){ const l=(d[i]*299+d[i+1]*587+d[i+2]*114)/1000|0; L[j]=l; hist[l]++; }
+  const pct=p=>{ let acc=0, t=n*p; for (let v=0;v<256;v++){ acc+=hist[v]; if (acc>=t) return v; } return 255; };
+  const lo=pct(.01), hiCut=pct(.90);
+  let r=0,g=0,b=0,k=0;
+  for (let i=0,j=0;i<d.length;i+=4,j++) if (L[j]>=hiCut){ r+=d[i]; g+=d[i+1]; b+=d[i+2]; k++; }
+  r/=k||1; g/=k||1; b/=k||1;
+  const ref=Math.max(r,g,b);
+  // Correct the cast when the brightest area looks like white paper under warm (r≥g≥b) or cool (b≥g≥r) light,
+  // not when it is a strongly coloured card design.
+  const spread=(ref-Math.min(r,g,b))/ref, warmOrCool=(r>=g&&g>=b)||(b>=g&&g>=r);
+  const neutral = spread<0.12 || (spread<0.45 && warmOrCool);
+  const cap=v=>Math.min(v,1.9);
+  const gr=neutral?cap(ref/r):1, gg=neutral?cap(ref/g):1, gb=neutral?cap(ref/b):1;
+  const white=Math.max(ref, 1), black=Math.min(lo, 70);
+  const scale=Math.min(250/Math.max(white-black,1), 2.6);
+  if (scale<1.02 && !neutral) return canvas;
+  for (let i=0;i<d.length;i+=4){
+    d[i]  =Math.max(0,Math.min(255,(d[i]*gr-black)*scale));
+    d[i+1]=Math.max(0,Math.min(255,(d[i+1]*gg-black)*scale));
+    d[i+2]=Math.max(0,Math.min(255,(d[i+2]*gb-black)*scale));
+  }
+  ctx.putImageData(im,0,0);
+  return canvas;
+}
+// Turn a source canvas plus corners into the saved card photo; without usable corners, keep the plain crop.
+function cardPhoto(src, corners, fallback){
+  try { if (quadOk(corners)) return enhance(warpCard(src, corners.map(Number))); } catch(e){}
+  return enhance(fallback());
+}
+
 $("readBtn").onclick = async () => {
   if (!state.photos.length) return;
   const st=$("scanStatus"); st.classList.remove("err"); $("readBtn").disabled=true;
@@ -474,16 +606,23 @@ $("readBtn").onclick = async () => {
           const part=boxes.slice(s,s+5).map(bx=>({media_type:"image/jpeg",data:b64(draw(img,...bx,1568))}));
           st.textContent = `Reading cards ${s+1}–${s+part.length} of ${cards.length}${tag}…`;
           const { cards: read } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"read",images:part})});
-          read.forEach((r,k)=>{ if (FIELDS.some(([f])=>clean(r[f]))) cards[s+k]={...cards[s+k],...r}; });
+          read.forEach((r,k)=>{
+            const { corners, ...fields } = r;
+            if (FIELDS.some(([f])=>clean(fields[f]))) cards[s+k]={...cards[s+k],...fields};
+            cards[s+k].cropCorners = corners; // fractions of this card's crop, not of the whole photo
+          });
         }
       }
       cards.forEach((c,k)=>{
         const card={ id:uid(), isNew:true, confidence: c.confidence==="low"?"low":"high" };
         for (const [f] of FIELDS) card[f]=clean(c[f]);
         if (!FIELDS.some(([f])=>card[f])) return;
-        // The saved photo is the card cut out with a small margin; with no box, the whole photo.
-        const bx = cropBox(img,c.box,.015);
-        const keep = bx ? draw(img,...bx,1200) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1200);
+        // The saved photo is the card straightened and evened out; corners from the close-up read are the most precise.
+        const bx = cropBox(img,c.box,.015), bxRead = cropBox(img,c.box,.035);
+        const plain = () => bx ? draw(img,...bx,1200) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1200);
+        const keep = quadOk(c.cropCorners) && bxRead
+          ? cardPhoto(draw(img,...bxRead,2000), c.cropCorners, plain)
+          : cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), c.corners, plain);
         card.image = b64(keep,.82); card.cropUrl = keep.toDataURL("image/jpeg",.7);
         state.pending.push(card); found++;
       });
