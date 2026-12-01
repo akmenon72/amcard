@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261201165832">
+<meta name="amcard-build" content="20261201170603">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -93,6 +93,18 @@ mark{background:var(--accent-soft);color:inherit;border-radius:2px}
   .viewer .vbtns{left:auto;bottom:auto;top:calc(10px + env(safe-area-inset-top,0px));right:max(10px,env(safe-area-inset-right,0px))}
 }
 @media (prefers-reduced-motion:reduce){.viewer img{transition:none}}
+.mine{display:grid;gap:8px;background:var(--accent-soft);border:1px solid var(--accent);border-radius:12px;padding:8px}
+.mine .card{border-color:transparent}
+.mine-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 0}
+.mine-head .label{font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--accent);font-weight:700}
+.mine-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.qrsheet{position:fixed;inset:0;z-index:30;background:#fff;color:#111;display:grid;place-items:center;padding:calc(16px + env(safe-area-inset-top,0px)) 16px calc(16px + env(safe-area-inset-bottom,0px))}
+.qrsheet .inner{display:grid;gap:14px;justify-items:center;text-align:center;max-width:520px}
+.qrsheet canvas{width:min(82vw,64vh,460px);height:auto;image-rendering:pixelated}
+.qrsheet .qn{font-family:var(--display);font-size:1.35rem;font-weight:700}
+.qrsheet .qt{color:#555}
+.qrsheet .qh{color:#555;font-size:.9rem}
+.qrsheet button{background:#111;color:#fff;border-color:#111;border-radius:99px;padding:10px 22px}
 .fab{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:6;border-radius:99px;padding:14px 20px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.2)}
 
 /* sheets */
@@ -242,9 +254,20 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
   <div class="vbtns"><button id="viewerClose" type="button">Close</button></div>
 </div>
 
+<!-- QR code: the card as a contact, ready for another phone's camera -->
+<div class="qrsheet" id="qrSheet" hidden role="dialog" aria-label="QR code">
+  <div class="inner">
+    <canvas id="qrCanvas" aria-label="QR code with this contact"></canvas>
+    <div><div class="qn" id="qrName"></div><div class="qt" id="qrTitle"></div></div>
+    <div class="qh">Ask them to point their phone camera at this code, then tap <b>Add to Contacts</b>.</div>
+    <button id="qrClose" type="button">Close</button>
+  </div>
+</div>
+
 <div class="toast" id="toast" hidden></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="qrcode.js"></script>
 <script>
 (() => {
 const API = "https://nkfyhddsathizcehoqzn.supabase.co/functions/v1/amcard";
@@ -256,7 +279,7 @@ const FIELDS = [
   ["email2","Other email","email"],["website","Website","url"],["city","City"],["country","Country"],
   ["address","Address","",1],["notes","Notes","",1]
 ];
-const state = { photos: [], pending: [], cards: [], q: "", sort: "new", open: null, editing: false, selecting: false, selected: new Set(), shown: [] };
+const state = { photos: [], pending: [], cards: [], q: "", sort: "new", open: null, editing: false, selecting: false, selected: new Set(), shown: [], myCardId: "" };
 const store = { get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }, set(k,v){ try { v==null?localStorage.removeItem(k):localStorage.setItem(k,v); } catch(e){} } };
 let pass = store.get("amcard.pass") || "";
 state.sort = store.get("amcard.sort") || "new";
@@ -315,7 +338,7 @@ document.addEventListener("click",()=>{ $("menuList").hidden=true; $("menuBtn").
 $("lockBtn").onclick=()=>lock();
 
 /* ---------- list & search ---------- */
-async function loadCards(){ const { cards } = await api("/cards"); state.cards=cards; renderList(); if (state.open) renderDetail(); }
+async function loadCards(){ const { cards, myCardId } = await api("/cards"); state.cards=cards; state.myCardId=myCardId||""; renderList(); if (state.open) renderDetail(); }
 function haystack(c){ return fold(FIELDS.map(([f])=>c[f]||"").join(" ")+" "+(c.mobile||"").replace(/\D/g,"")+" "+(c.phone||"").replace(/\D/g,"")); }
 function matches(c, words){ if (!words.length) return true; const h=haystack(c); return words.every(w=>h.includes(w)); }
 const SORTS = {
@@ -340,16 +363,34 @@ function thumb(c, cls="thumb"){
 function renderList(){
   const words = fold(state.q).split(/\s+/).filter(Boolean);
   const shown = state.cards.filter(c=>matches(c,words)).sort(SORTS[state.sort]||SORTS.new);
+  // The owner's own card is pinned on top (outside select mode), with Share and QR code at hand.
+  const mine = !state.selecting && shown.find(c=>c.id===state.myCardId);
+  if (mine) shown.splice(shown.indexOf(mine),1);
   $("count").textContent = state.q ? `${shown.length} of ${state.cards.length}` : `${state.cards.length} card${state.cards.length===1?"":"s"}`;
   const box=$("list"); box.replaceChildren();
-  if (!shown.length){
+  if (mine){
+    const wrap=document.createElement("section"); wrap.className="mine"; wrap.setAttribute("aria-label","My card");
+    const head=document.createElement("div"); head.className="mine-head";
+    const lab=document.createElement("span"); lab.className="label"; lab.textContent="My card"; head.append(lab);
+    const acts=document.createElement("div"); acts.className="mine-acts";
+    const sh=document.createElement("button"); sh.className="primary"; sh.textContent="Share"; sh.onclick=()=>shareCard(mine);
+    const qr=document.createElement("button"); qr.textContent="QR code"; qr.onclick=()=>showQR(mine);
+    acts.append(sh,qr);
+    wrap.append(head, cardRow(mine,words), acts); box.append(wrap);
+    prepareShare(mine);
+  }
+  if (!shown.length && !mine){
     const e=document.createElement("div"); e.className="empty";
     const s=document.createElement("strong"), p=document.createElement("span");
     if (state.cards.length){ s.textContent="No cards match"; p.textContent="Try part of a name, a company, a city or a phone number."; }
     else { s.textContent="No cards yet"; p.textContent="Tap Scan cards and photograph a few business cards laid out on a table."; }
     e.append(s,p); box.append(e); return;
   }
-  for (const c of shown){
+  for (const c of shown) box.append(cardRow(c,words));
+  state.shown = mine ? [mine,...shown] : shown;
+  updateSelBar();
+}
+function cardRow(c, words){
     const b=document.createElement("button"); b.className="card"; b.type="button";
     const info=document.createElement("div"); info.style.minWidth="0";
     const n=document.createElement("div"); n.className="n"; highlight(n, fullName(c), words);
@@ -362,10 +403,7 @@ function renderList(){
     }
     b.append(thumb(c), info);
     b.onclick=()=>{ if (state.selecting){ state.selected.has(c.id)?state.selected.delete(c.id):state.selected.add(c.id); renderList(); } else openDetail(c.id); };
-    box.append(b);
-  }
-  state.shown=shown;
-  updateSelBar();
+    return b;
 }
 
 /* ---------- select several cards and delete them ---------- */
@@ -523,7 +561,9 @@ function renderDetail(){
       t.onclick=async()=>{ t.disabled=true; t.textContent="Straightening…"; try { await tidyPhotos([c]); toast("Photo straightened"); } catch(e){ if (e.message!=="locked") toast("Couldn't straighten: "+e.message); t.disabled=false; t.textContent="Straighten photo"; } };
       const sh=document.createElement("button"); sh.className="primary"; sh.textContent="Share card";
       sh.onclick=()=>shareCard(c);
-      const row=document.createElement("div"); row.className="row"; row.style.justifyContent="space-between"; row.append(sh,t);
+      const qb=document.createElement("button"); qb.textContent="QR code"; qb.onclick=()=>showQR(c);
+      const left=document.createElement("div"); left.className="row"; left.append(sh,qb);
+      const row=document.createElement("div"); row.className="row"; row.style.justifyContent="space-between"; row.append(left,t);
       body.append(row);
       prepareShare(c);
     }
@@ -547,8 +587,45 @@ function renderDetail(){
   const foot=document.createElement("div"); foot.className="detail-actions";
   const del=document.createElement("button"); del.className="danger"; del.textContent="Delete card";
   del.onclick=()=>{ if (del.dataset.armed!=="1"){ del.dataset.armed="1"; del.textContent="Tap again to delete"; setTimeout(()=>{ del.dataset.armed=""; del.textContent="Delete card"; },3000); return; } del.disabled=true; deleteCard(c); };
-  foot.append(meta, del); body.append(foot);
+  const isMine = c.id===state.myCardId;
+  const mineBtn=document.createElement("button"); mineBtn.className="ghost"; mineBtn.textContent = isMine ? "Unpin: not my card" : "This is my card: pin to top";
+  mineBtn.onclick=async()=>{
+    mineBtn.disabled=true;
+    try { await api("/my-card",{method:"POST",body:JSON.stringify({id: isMine ? "" : c.id})}); await loadCards(); toast(isMine ? "Unpinned" : "Pinned to the top as My card"); }
+    catch(e){ if (e.message!=="locked") toast("Couldn't change: "+e.message); mineBtn.disabled=false; }
+  };
+  if (!c.imageUrl){ const qb=document.createElement("button"); qb.textContent="QR code"; qb.onclick=()=>showQR(c); foot.prepend(qb); }
+  foot.append(meta, del); body.append(mineBtn, foot);
 }
+
+/* ---------- QR code: the card as a vCard that phone cameras offer to add to Contacts ---------- */
+const vEsc = v => String(v||"").replace(/\\/g,"\\\\").replace(/\n/g,"\\n").replace(/([,;])/g,"\\$1");
+function vcardText(c){
+  const L=["BEGIN:VCARD","VERSION:3.0", `N:${vEsc(c.lastName)};${vEsc(c.firstName)};;;`, `FN:${vEsc(fullName(c))}`];
+  if (c.company||c.department) L.push(`ORG:${vEsc(c.company)}${c.department?";"+vEsc(c.department):""}`);
+  if (c.title) L.push(`TITLE:${vEsc(c.title)}`);
+  if (c.mobile) L.push(`TEL;TYPE=CELL:${c.mobile}`);
+  if (c.phone) L.push(`TEL;TYPE=WORK:${c.phone}`);
+  if (c.email) L.push(`EMAIL;TYPE=WORK:${c.email}`);
+  if (c.email2) L.push(`EMAIL:${c.email2}`);
+  if (c.website) L.push(`URL:${/^https?:/i.test(c.website)?c.website:"https://"+c.website}`);
+  if (c.address||c.city||c.country) L.push(`ADR;TYPE=WORK:;;${vEsc(c.address)};${c.address?"":vEsc(c.city)};;;${c.address?"":vEsc(c.country)}`);
+  L.push("END:VCARD");
+  return L.join("\r\n");
+}
+function showQR(c){
+  if (typeof qrcode!=="function"){ toast("The QR code tool didn't load. Close and reopen AmCard."); return; }
+  qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
+  const qr=qrcode(0,"M"); qr.addData(vcardText(c),"Byte"); qr.make();
+  const n=qr.getModuleCount(), quiet=4, px=Math.max(4,Math.floor(900/(n+quiet*2)));
+  const cv=$("qrCanvas"), size=(n+quiet*2)*px; cv.width=size; cv.height=size;
+  const x=cv.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,size,size); x.fillStyle="#000";
+  for (let r=0;r<n;r++) for (let col=0;col<n;col++) if (qr.isDark(r,col)) x.fillRect((col+quiet)*px,(r+quiet)*px,px,px);
+  $("qrName").textContent=fullName(c); $("qrTitle").textContent=[c.title,c.company].filter(Boolean).join(" · ");
+  $("qrSheet").hidden=false;
+}
+$("qrClose").onclick=()=>{ $("qrSheet").hidden=true; };
+document.addEventListener("keydown",e=>{ if (e.key==="Escape" && !$("qrSheet").hidden) $("qrSheet").hidden=true; });
 
 /* ---------- edit form (used for scanned cards and saved cards) ---------- */
 function editForm(card, { onSave, onDiscard, onDelete }){
