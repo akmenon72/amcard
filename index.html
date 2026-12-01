@@ -554,31 +554,86 @@ function warpCard(src, q, longSide=1200){
   out.getContext("2d").putImageData(oi,0,0);
   return out;
 }
-// Lighting: neutralise the colour cast from the card's light background, then stretch contrast.
-function enhance(canvas){
-  const ctx=canvas.getContext("2d"), im=ctx.getImageData(0,0,canvas.width,canvas.height), d=im.data, n=d.length/4;
-  const L=new Uint8Array(n), hist=new Uint32Array(256);
-  for (let i=0,j=0;i<d.length;i+=4,j++){ const l=(d[i]*299+d[i+1]*587+d[i+2]*114)/1000|0; L[j]=l; hist[l]++; }
-  const pct=p=>{ let acc=0, t=n*p; for (let v=0;v<256;v++){ acc+=hist[v]; if (acc>=t) return v; } return 255; };
-  const lo=pct(.01), hiCut=pct(.90);
-  let r=0,g=0,b=0,k=0;
-  for (let i=0,j=0;i<d.length;i+=4,j++) if (L[j]>=hiCut){ r+=d[i]; g+=d[i+1]; b+=d[i+2]; k++; }
-  r/=k||1; g/=k||1; b/=k||1;
-  const ref=Math.max(r,g,b);
-  // Correct the cast when the brightest area looks like white paper under warm (r≥g≥b) or cool (b≥g≥r) light,
-  // not when it is a strongly coloured card design.
-  const spread=(ref-Math.min(r,g,b))/ref, warmOrCool=(r>=g&&g>=b)||(b>=g&&g>=r);
-  const neutral = spread<0.12 || (spread<0.45 && warmOrCool);
-  const cap=v=>Math.min(v,1.9);
-  const gr=neutral?cap(ref/r):1, gg=neutral?cap(ref/g):1, gb=neutral?cap(ref/b):1;
-  const white=Math.max(ref, 1), black=Math.min(lo, 70);
-  const scale=Math.min(250/Math.max(white-black,1), 2.6);
-  if (scale<1.02 && !neutral) return canvas;
-  for (let i=0;i<d.length;i+=4){
-    d[i]  =Math.max(0,Math.min(255,(d[i]*gr-black)*scale));
-    d[i+1]=Math.max(0,Math.min(255,(d[i+1]*gg-black)*scale));
-    d[i+2]=Math.max(0,Math.min(255,(d[i+2]*gb-black)*scale));
+// Lighting, done the way document scanners do it:
+// 1. find the plain "paper" areas of the card (bright, same colour as the card's background),
+// 2. fit a smooth surface to how bright and how tinted that paper is across the card (shadow, dark corner, colour cast),
+// 3. divide it out so the paper becomes even white, then deepen the darkest ink slightly.
+// Cards with little plain paper (dark or strongly coloured designs) get a gentle global correction instead.
+function fitSurface(samples){ // least squares: v ≈ a + bx + cy + dx² + exy + fy²
+  const M=Array.from({length:6},()=>new Float64Array(6)), V=new Float64Array(6);
+  for (const [x,y,v] of samples){
+    const t=[1,x,y,x*x,x*y,y*y];
+    for (let i=0;i<6;i++){ V[i]+=t[i]*v; for (let j=0;j<6;j++) M[i][j]+=t[i]*t[j]; }
   }
+  for (let i=0;i<6;i++) M[i][i]+=1e-6;
+  for (let c=0;c<6;c++){
+    let m=c; for (let r=c+1;r<6;r++) if (Math.abs(M[r][c])>Math.abs(M[m][c])) m=r;
+    [M[c],M[m]]=[M[m],M[c]]; [V[c],V[m]]=[V[m],V[c]];
+    for (let r=0;r<6;r++){ if (r===c) continue; const f=M[r][c]/M[c][c]; for (let k=c;k<6;k++) M[r][k]-=f*M[c][k]; V[r]-=f*V[c]; }
+  }
+  const k=[...V].map((v,i)=>v/M[i][i]);
+  return (x,y)=>k[0]+k[1]*x+k[2]*y+k[3]*x*x+k[4]*x*y+k[5]*y*y;
+}
+function enhance(canvas){
+  const W=canvas.width, H=canvas.height, ctx=canvas.getContext("2d");
+  const im=ctx.getImageData(0,0,W,H), d=im.data;
+  // Sample a grid of cells; each cell's paper colour = the average of its brightest pixels.
+  const GX=24, GY=Math.max(8,Math.round(24*H/W)), cells=[];
+  for (let gy=0;gy<GY;gy++) for (let gx=0;gx<GX;gx++){
+    const x0=Math.floor(gx*W/GX), x1=Math.floor((gx+1)*W/GX), y0=Math.floor(gy*H/GY), y1=Math.floor((gy+1)*H/GY);
+    const px=[];
+    for (let y=y0;y<y1;y+=2) for (let x=x0;x<x1;x+=2){ const i=(y*W+x)*4; px.push([d[i],d[i+1],d[i+2],d[i]+d[i+1]+d[i+2]]); }
+    px.sort((a,b)=>b[3]-a[3]);
+    const top=px.slice(0,Math.max(1,Math.floor(px.length*.25)));
+    const avg=[0,1,2].map(c=>top.reduce((s,p)=>s+p[c],0)/top.length);
+    // how uniform the cell is: plain paper has little spread between its brightest quarter and its median
+    const med=px[Math.floor(px.length/2)][3]/3;
+    cells.push({x:(gx+.5)/GX, y:(gy+.5)/GY, c:avg, l:(avg[0]+avg[1]+avg[2])/3, flat:(avg[0]+avg[1]+avg[2])/3 - med});
+  }
+  const lmax=Math.max(...cells.map(c=>c.l));
+  // Paper colour reference: median chroma of the brightest cells.
+  const bright=cells.filter(c=>c.l>=lmax*.8);
+  const chroma=c=>{ const s=c.c[0]+c.c[1]+c.c[2]+1; return [c.c[0]/s, c.c[1]/s]; };
+  const ref=bright.map(chroma).sort((a,b)=>a[0]-b[0])[Math.floor(bright.length/2)];
+  const paper=cells.filter(c=>{ const [r,g]=chroma(c); return c.l>=lmax*.3 && Math.hypot(r-ref[0],g-ref[1])<.035 && c.flat<40; });
+  const share=paper.length/cells.length;
+  const refRGB=[0,1,2].map(i=>bright.reduce((s,c)=>s+c.c[i],0)/bright.length);
+  const refMax=Math.max(...refRGB), spread=(refMax-Math.min(...refRGB))/refMax;
+  const looksLikePaper = refMax>70 && (spread<.12 || (spread<.45 && ((refRGB[0]>=refRGB[1]&&refRGB[1]>=refRGB[2])||(refRGB[2]>=refRGB[1]&&refRGB[1]>=refRGB[0]))));
+
+  let gain, paperMode=false; // per-pixel channel multipliers
+  if (looksLikePaper && share>=.2){
+    // Brightness varies across the card (shadow, dark corner); the colour cast is the same everywhere.
+    paperMode=true;
+    const surf=fitSurface(paper.map(c=>[c.x,c.y,c.l]));
+    const refL=(refRGB[0]+refRGB[1]+refRGB[2])/3, cast=refRGB.map(v=>refL/Math.max(v,1));
+    const target=252;
+    gain=(x,y,ch)=>Math.min(3.4, Math.max(.85, target/Math.max(surf(x,y),20)))*cast[ch]; // cap brightness, not colour balance
+  } else {
+    // Coloured or dark card: keep its colours, only lift the overall level a little.
+    const lift=Math.min(1.5, 245/Math.max(refMax,1));
+    gain=()=>lift;
+  }
+  // Apply gains, evaluating the surface on a coarse grid and interpolating (fast).
+  const SX=48, SY=Math.max(16,Math.round(48*H/W)), G=[];
+  for (let j=0;j<=SY;j++) for (let i=0;i<=SX;i++) G.push([gain(i/SX,j/SY,0),gain(i/SX,j/SY,1),gain(i/SX,j/SY,2)]);
+  for (let y=0;y<H;y++){
+    const fy=y/(H-1)*SY, j0=Math.min(SY-1,Math.floor(fy)), ty=fy-j0;
+    for (let x=0;x<W;x++){
+      const fx=x/(W-1)*SX, i0=Math.min(SX-1,Math.floor(fx)), tx=fx-i0;
+      const a=G[j0*(SX+1)+i0], b=G[j0*(SX+1)+i0+1], c=G[(j0+1)*(SX+1)+i0], e=G[(j0+1)*(SX+1)+i0+1], o=(y*W+x)*4;
+      for (let ch=0;ch<3;ch++){
+        const g=(a[ch]*(1-tx)+b[ch]*tx)*(1-ty)+(c[ch]*(1-tx)+e[ch]*tx)*ty;
+        d[o+ch]=Math.min(255,d[o+ch]*g);
+      }
+    }
+  }
+  // Deepen the ink: move the darkest 1% to near black, keeping white white.
+  const hist=new Uint32Array(256); let n=0;
+  for (let i=0;i<d.length;i+=16){ hist[(d[i]*299+d[i+1]*587+d[i+2]*114)/1000|0]++; n++; }
+  let acc=0, lo=0; for (let v=0;v<256;v++){ acc+=hist[v]; if (acc>=n*.01){ lo=v; break; } }
+  const black=Math.min(lo*.85, 60), k=255/(255-black);
+  if (paperMode && black>2) for (let i=0;i<d.length;i+=4){ d[i]=(d[i]-black)*k; d[i+1]=(d[i+1]-black)*k; d[i+2]=(d[i+2]-black)*k; }
   ctx.putImageData(im,0,0);
   return canvas;
 }
