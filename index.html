@@ -75,6 +75,13 @@ main{padding-block:12px calc(96px + env(safe-area-inset-bottom,0px))}
 mark{background:var(--accent-soft);color:inherit;border-radius:2px}
 .empty{padding:40px 20px;text-align:center;color:var(--muted);display:grid;gap:6px;justify-items:center}
 .empty strong{color:var(--fg);font-family:var(--display);font-size:1.05rem}
+.card.sel{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.selecting .card{grid-template-columns:24px 84px minmax(0,1fr)}
+.tick{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;font-size:13px;color:var(--accent-fg)}
+.card.sel .tick{background:var(--accent);border-color:var(--accent)}
+.selbar{position:fixed;left:0;right:0;bottom:0;z-index:7;background:var(--surface);border-top:1px solid var(--line);padding-top:10px;padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))}
+.selbar .wrap{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.detail-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding-top:14px}
 .fab{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:6;border-radius:99px;padding:14px 20px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.2)}
 
 /* sheets */
@@ -141,7 +148,8 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
     <div class="wrap">
       <div class="titlebar">
         <div class="row" style="gap:10px"><h1>AmCard</h1><span class="count" id="count"></span></div>
-        <div class="menu">
+        <div class="menu row" style="gap:2px">
+          <button class="ghost" id="selectBtn">Select</button>
           <button class="ghost" id="menuBtn" aria-haspopup="true" aria-expanded="false" aria-label="More">•••</button>
           <div class="menu-list" id="menuList" hidden>
             <button id="backupBtn">Download backup (.zip)</button>
@@ -171,6 +179,12 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
     </div>
   </main>
   <button class="primary fab" id="scanOpen">＋ Scan cards</button>
+  <div class="selbar gutter" id="selBar" hidden>
+    <div class="wrap">
+      <div class="row"><button class="ghost" id="selAll">Select all</button><span class="count" id="selCount">0 selected</span></div>
+      <div class="row"><button class="ghost" id="selCancel">Cancel</button><button class="danger" id="selDelete" disabled>Delete</button></div>
+    </div>
+  </div>
 </div>
 
 <!-- Scan sheet -->
@@ -225,7 +239,7 @@ const FIELDS = [
   ["email2","Other email","email"],["website","Website","url"],["city","City"],["country","Country"],
   ["address","Address","",1],["notes","Notes","",1]
 ];
-const state = { photos: [], pending: [], cards: [], q: "", sort: "new", open: null, editing: false };
+const state = { photos: [], pending: [], cards: [], q: "", sort: "new", open: null, editing: false, selecting: false, selected: new Set(), shown: [] };
 const store = { get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }, set(k,v){ try { v==null?localStorage.removeItem(k):localStorage.setItem(k,v); } catch(e){} } };
 let pass = store.get("amcard.pass") || "";
 state.sort = store.get("amcard.sort") || "new";
@@ -325,11 +339,47 @@ function renderList(){
     const t=document.createElement("div"); t.className="t"; highlight(t, [c.title,c.company].filter(Boolean).join(" · "), words);
     const l=document.createElement("div"); l.className="l"; highlight(l, place(c) || c.mobile || c.phone || c.email || "", words);
     info.append(n); if (t.textContent) info.append(t); if (l.textContent) info.append(l);
+    if (state.selecting){
+      const tk=document.createElement("span"); tk.className="tick"; tk.textContent=state.selected.has(c.id)?"✓":"";
+      b.append(tk); b.classList.toggle("sel",state.selected.has(c.id)); b.setAttribute("aria-pressed",String(state.selected.has(c.id)));
+    }
     b.append(thumb(c), info);
-    b.onclick=()=>openDetail(c.id);
+    b.onclick=()=>{ if (state.selecting){ state.selected.has(c.id)?state.selected.delete(c.id):state.selected.add(c.id); renderList(); } else openDetail(c.id); };
     box.append(b);
   }
+  state.shown=shown;
+  updateSelBar();
 }
+
+/* ---------- select several cards and delete them ---------- */
+function setSelecting(on){
+  state.selecting=on; state.selected=new Set();
+  $("list").classList.toggle("selecting",on);
+  $("selectBtn").textContent = on ? "Done" : "Select";
+  $("selBar").hidden=!on; $("scanOpen").hidden=on;
+  renderList();
+}
+function updateSelBar(){
+  if (!state.selecting) return;
+  for (const id of [...state.selected]) if (!state.cards.some(c=>c.id===id)) state.selected.delete(id);
+  const n=state.selected.size, shownIds=(state.shown||[]).map(c=>c.id);
+  $("selCount").textContent = `${n} selected`;
+  $("selAll").textContent = shownIds.length && shownIds.every(id=>state.selected.has(id)) ? "Select none" : (state.q ? "Select all shown" : "Select all");
+  const d=$("selDelete"); d.disabled=!n; d.dataset.armed=""; d.textContent = n ? `Delete ${n}` : "Delete";
+}
+$("selectBtn").onclick=()=>setSelecting(!state.selecting);
+$("selCancel").onclick=()=>setSelecting(false);
+$("selAll").onclick=()=>{
+  const ids=(state.shown||[]).map(c=>c.id), all=ids.every(id=>state.selected.has(id));
+  ids.forEach(id=> all ? state.selected.delete(id) : state.selected.add(id)); renderList();
+};
+$("selDelete").onclick=async()=>{
+  const d=$("selDelete"), n=state.selected.size; if (!n) return;
+  if (d.dataset.armed!=="1"){ d.dataset.armed="1"; d.textContent=`Tap again to delete ${n} card${n>1?"s":""}`; setTimeout(()=>{ if (d.dataset.armed==="1"){ d.dataset.armed=""; d.textContent=`Delete ${state.selected.size}`; } },4000); return; }
+  d.disabled=true; d.textContent="Deleting…";
+  try { const r=await api("/cards/delete",{method:"POST",body:JSON.stringify({ids:[...state.selected]})}); setSelecting(false); await loadCards(); toast(`Deleted ${r.deleted} card${r.deleted===1?"":"s"}`); }
+  catch(e){ if (e.message!=="locked") toast("Couldn't delete: "+e.message); updateSelBar(); }
+};
 $("q").addEventListener("input",e=>{ state.q=e.target.value.trim(); renderList(); });
 $("sort").value=state.sort;
 $("sort").addEventListener("change",e=>{ state.sort=e.target.value; store.set("amcard.sort",state.sort); renderList(); });
@@ -412,7 +462,10 @@ function renderDetail(){
   if (facts.children.length) body.append(facts);
   const meta=document.createElement("p"); meta.className="sub"; meta.style.fontSize=".82rem";
   meta.textContent = "Scanned "+String(c.createdAt||"").slice(0,10);
-  body.append(meta);
+  const foot=document.createElement("div"); foot.className="detail-actions";
+  const del=document.createElement("button"); del.className="danger"; del.textContent="Delete card";
+  del.onclick=()=>{ if (del.dataset.armed!=="1"){ del.dataset.armed="1"; del.textContent="Tap again to delete"; setTimeout(()=>{ del.dataset.armed=""; del.textContent="Delete card"; },3000); return; } del.disabled=true; deleteCard(c); };
+  foot.append(meta, del); body.append(foot);
 }
 
 /* ---------- edit form (used for scanned cards and saved cards) ---------- */
