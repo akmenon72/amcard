@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261201165622">
+<meta name="amcard-build" content="20261201165832">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -88,6 +88,10 @@ mark{background:var(--accent-soft);color:inherit;border-radius:2px}
 .viewer img{max-width:none;display:block;position:absolute;left:50%;top:calc(50% - 32px);box-shadow:0 10px 40px rgba(0,0,0,.6);border-radius:6px;transition:transform .2s ease}
 .viewer .vbtns{position:absolute;z-index:2;left:0;right:0;bottom:calc(14px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;justify-content:center}
 .viewer .vbtns button{background:rgba(0,0,0,.62);color:#fff;border-color:rgba(255,255,255,.35);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border-radius:99px;padding:8px 14px;font-weight:600}
+@media (orientation:landscape){
+  .viewer img{top:50%}
+  .viewer .vbtns{left:auto;bottom:auto;top:calc(10px + env(safe-area-inset-top,0px));right:max(10px,env(safe-area-inset-right,0px))}
+}
 @media (prefers-reduced-motion:reduce){.viewer img{transition:none}}
 .fab{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:6;border-radius:99px;padding:14px 20px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.2)}
 
@@ -235,7 +239,7 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
 <!-- Full-screen card photo -->
 <div class="viewer" id="viewer" hidden role="dialog" aria-label="Card photo">
   <img id="viewerImg" alt="Card photo, full screen">
-  <div class="vbtns"><button id="viewerTurn" type="button">Turn</button><button id="viewerClose" type="button">Close</button></div>
+  <div class="vbtns"><button id="viewerClose" type="button">Close</button></div>
 </div>
 
 <div class="toast" id="toast" hidden></div>
@@ -448,11 +452,14 @@ $("tidyAllBtn").onclick=async()=>{
   catch(e){ if (e.message!=="locked"){ st.textContent="Couldn't straighten: "+e.message; st.classList.add("err"); } }
 };
 /* ---------- full-screen photo ---------- */
-// A wide card on an upright phone is shown turned sideways so it fills the screen; "Turn" switches.
+// The card is shown the right way up for however the phone is held, as large as fits;
+// turning the phone re-fits it (resize/orientationchange below).
 const viewer={ turned:false };
 function layoutViewer(){
   const im=$("viewerImg"); if (!im.naturalWidth) return;
-  const vw=window.innerWidth, vh=window.innerHeight-64, pad=24; // 64px kept free for the buttons below
+  const landscape=window.innerWidth>window.innerHeight;
+  // Upright: keep 64px free for Close below. Landscape: Close sits in the corner and the card uses the full height.
+  const vw=window.innerWidth-(landscape?150:0), vh=window.innerHeight-(landscape?0:64), pad=landscape?16:24;
   const iw=im.naturalWidth, ih=im.naturalHeight;
   const [bw,bh]= viewer.turned ? [ih,iw] : [iw,ih];           // box the image occupies on screen
   const sc=Math.min((vw-pad)/bw, (vh-pad)/bh);
@@ -461,15 +468,16 @@ function layoutViewer(){
 }
 function openViewer(url){
   const im=$("viewerImg");
-  im.onload=()=>{ viewer.turned = im.naturalWidth>im.naturalHeight && window.innerHeight>window.innerWidth; layoutViewer(); };
+  im.onload=()=>layoutViewer();
   im.src=url; $("viewer").hidden=false;
   if (im.complete && im.naturalWidth) im.onload();
 }
 function closeViewer(){ $("viewer").hidden=true; }
-$("viewerTurn").onclick=e=>{ e.stopPropagation(); viewer.turned=!viewer.turned; layoutViewer(); };
 $("viewerClose").onclick=e=>{ e.stopPropagation(); closeViewer(); };
 $("viewer").onclick=closeViewer;
-window.addEventListener("resize",()=>{ if (!$("viewer").hidden) layoutViewer(); });
+const relayout=()=>{ if (!$("viewer").hidden) requestAnimationFrame(layoutViewer); };
+window.addEventListener("resize",relayout);
+window.addEventListener("orientationchange",()=>setTimeout(relayout,250));
 document.addEventListener("keydown",e=>{ if (e.key==="Escape" && !$("viewer").hidden) closeViewer(); });
 
 /* ---------- share a card (photo + details) via the phone's share sheet ---------- */
