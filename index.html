@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261201164900">
+<meta name="amcard-build" content="20261201165622">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -83,6 +83,12 @@ mark{background:var(--accent-soft);color:inherit;border-radius:2px}
 .selbar{position:fixed;left:0;right:0;bottom:0;z-index:7;background:var(--surface);border-top:1px solid var(--line);padding-top:10px;padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))}
 .selbar .wrap{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .detail-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding-top:14px}
+.cardimg{cursor:zoom-in}
+.viewer{position:fixed;inset:0;z-index:30;background:#000;display:grid;place-items:center;overflow:hidden;touch-action:pinch-zoom}
+.viewer img{max-width:none;display:block;position:absolute;left:50%;top:calc(50% - 32px);box-shadow:0 10px 40px rgba(0,0,0,.6);border-radius:6px;transition:transform .2s ease}
+.viewer .vbtns{position:absolute;z-index:2;left:0;right:0;bottom:calc(14px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;justify-content:center}
+.viewer .vbtns button{background:rgba(0,0,0,.62);color:#fff;border-color:rgba(255,255,255,.35);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border-radius:99px;padding:8px 14px;font-weight:600}
+@media (prefers-reduced-motion:reduce){.viewer img{transition:none}}
 .fab{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:6;border-radius:99px;padding:14px 20px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.2)}
 
 /* sheets */
@@ -225,6 +231,12 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
   </div></div>
   <div class="sheet-body gutter"><div class="wrap" id="detailBody"></div></div>
 </section>
+
+<!-- Full-screen card photo -->
+<div class="viewer" id="viewer" hidden role="dialog" aria-label="Card photo">
+  <img id="viewerImg" alt="Card photo, full screen">
+  <div class="vbtns"><button id="viewerTurn" type="button">Turn</button><button id="viewerClose" type="button">Close</button></div>
+</div>
 
 <div class="toast" id="toast" hidden></div>
 
@@ -435,6 +447,31 @@ $("tidyAllBtn").onclick=async()=>{
   try { const n=await tidyPhotos(state.cards, st); st.textContent=n?`Straightened ${n} photo${n>1?"s":""}.`:"No card photos to straighten."; }
   catch(e){ if (e.message!=="locked"){ st.textContent="Couldn't straighten: "+e.message; st.classList.add("err"); } }
 };
+/* ---------- full-screen photo ---------- */
+// A wide card on an upright phone is shown turned sideways so it fills the screen; "Turn" switches.
+const viewer={ turned:false };
+function layoutViewer(){
+  const im=$("viewerImg"); if (!im.naturalWidth) return;
+  const vw=window.innerWidth, vh=window.innerHeight-64, pad=24; // 64px kept free for the buttons below
+  const iw=im.naturalWidth, ih=im.naturalHeight;
+  const [bw,bh]= viewer.turned ? [ih,iw] : [iw,ih];           // box the image occupies on screen
+  const sc=Math.min((vw-pad)/bw, (vh-pad)/bh);
+  im.style.width=(iw*sc)+"px"; im.style.height=(ih*sc)+"px";
+  im.style.transform= "translate(-50%,-50%)" + (viewer.turned ? " rotate(90deg)" : "");
+}
+function openViewer(url){
+  const im=$("viewerImg");
+  im.onload=()=>{ viewer.turned = im.naturalWidth>im.naturalHeight && window.innerHeight>window.innerWidth; layoutViewer(); };
+  im.src=url; $("viewer").hidden=false;
+  if (im.complete && im.naturalWidth) im.onload();
+}
+function closeViewer(){ $("viewer").hidden=true; }
+$("viewerTurn").onclick=e=>{ e.stopPropagation(); viewer.turned=!viewer.turned; layoutViewer(); };
+$("viewerClose").onclick=e=>{ e.stopPropagation(); closeViewer(); };
+$("viewer").onclick=closeViewer;
+window.addEventListener("resize",()=>{ if (!$("viewer").hidden) layoutViewer(); });
+document.addEventListener("keydown",e=>{ if (e.key==="Escape" && !$("viewer").hidden) closeViewer(); });
+
 /* ---------- share a card (photo + details) via the phone's share sheet ---------- */
 // The photo is fetched as soon as the card opens: iOS only opens the share sheet straight from a tap,
 // so there's no time to download it after the tap.
@@ -469,7 +506,10 @@ function renderDetail(){
   if (!c){ $("detailSheet").hidden=true; state.open=null; return; }
   $("detailEdit").textContent = state.editing ? "Cancel" : "Edit";
   if (c.imageUrl){
-    const im=document.createElement("img"); im.className="cardimg"; im.src=c.imageUrl; im.alt="Photo of the card"; body.append(im);
+    const im=document.createElement("img"); im.className="cardimg"; im.src=c.imageUrl; im.alt="Photo of the card, tap to view full screen";
+    im.tabIndex=0; im.setAttribute("role","button");
+    im.onclick=()=>openViewer(c.imageUrl); im.onkeydown=e=>{ if (e.key==="Enter"||e.key===" "){ e.preventDefault(); openViewer(c.imageUrl); } };
+    body.append(im);
     if (!state.editing){
       const t=document.createElement("button"); t.className="ghost"; t.textContent="Straighten photo";
       t.onclick=async()=>{ t.disabled=true; t.textContent="Straightening…"; try { await tidyPhotos([c]); toast("Photo straightened"); } catch(e){ if (e.message!=="locked") toast("Couldn't straighten: "+e.message); t.disabled=false; t.textContent="Straighten photo"; } };
