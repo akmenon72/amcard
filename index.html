@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
+<meta name="amcard-build" content="20261201164900">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -830,6 +831,20 @@ $("backupBtn").onclick=async()=>{
     st.textContent=`Backup ready: ${state.cards.length} cards, ${withImg.length} photos.`;
   } catch(e){ if (e.message!=="locked"){ st.textContent="Backup failed: "+e.message; st.classList.add("err"); } }
 };
+
+/* ---------- updates ---------- */
+// Phones keep a saved copy of this page. On opening (and when returning to the app), ask the server
+// for the newest page, bypassing that copy, and switch to it if it's newer.
+const BUILD=document.querySelector('meta[name="amcard-build"]')?.content||"";
+async function checkForUpdate(){
+  try {
+    const html=await (await fetch("./?check="+Date.now(),{cache:"no-store"})).text();
+    const latest=(html.match(/name="amcard-build" content="(\d+)"/)||[])[1];
+    if (latest && BUILD && latest>BUILD && !state.pending.length && !state.editing) location.replace("./?v="+latest);
+  } catch(e){}
+}
+checkForUpdate();
+document.addEventListener("visibilitychange",()=>{ if (document.visibilityState==="visible") checkForUpdate(); });
 
 /* ---------- start ---------- */
 (async()=>{
