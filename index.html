@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-/* Layout: one working column — scan tray, review queue, then the card bank as a list. */
+/* Layout: a sticky search bar over the card list; scanning and card details open as full-screen sheets. */
 :root{
   --bg:#f3f5f4; --surface:#ffffff; --sunk:#e8ecea; --fg:#18201d; --muted:#5d6a65; --line:#d3dad7;
   --accent:#1f5f5b; --accent-fg:#ffffff; --accent-soft:#dcebe8; --warn:#9a5b00; --warn-soft:#fbefd9; --bad:#a3302a;
@@ -27,202 +27,215 @@
   --accent:#6cc2b8; --accent-fg:#06201d; --accent-soft:#1d3532; --warn:#e5b15a; --warn-soft:#33270f; --bad:#ef8a82; color-scheme:dark}}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.5;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.5}
 [hidden]{display:none!important}
 img{max-width:100%}
-.wrap{max-width:860px;margin:0 auto;padding-block:20px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:28px}
+.gutter{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:760px;margin:0 auto}
 h1,h2{font-family:var(--display);text-wrap:balance;margin:0}
-h1{font-size:1.75rem;letter-spacing:-.01em}
+h1{font-size:1.5rem;letter-spacing:-.01em}
 h2{font-size:1.15rem}
-.sub{color:var(--muted);margin:4px 0 0}
-header{display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}
-.count{font-family:var(--mono);font-size:.85rem;color:var(--muted)}
-.label{font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:600}
-button,.btn{font:inherit;font-weight:500;text-decoration:none;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--fg);padding:9px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.sub{color:var(--muted);margin:0}
+button,.btn{font:inherit;font-weight:500;text-decoration:none;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--fg);padding:9px 14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;-webkit-tap-highlight-color:transparent}
 button:hover,.btn:hover{border-color:var(--accent)}
-button:focus-visible,input:focus-visible,textarea:focus-visible,label.drop:focus-within{outline:2px solid var(--accent);outline-offset:2px}
-button.primary,.btn.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,label.drop:focus-within,.card:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
 button.ghost{background:transparent;border-color:transparent;color:var(--muted);padding:6px 8px}
 button.danger{color:var(--bad)}
 button:disabled{opacity:.5;cursor:default}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-section{display:grid;gap:12px}
-.sechead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+input[type=text],input[type=search],input[type=password],textarea,select{font:inherit;font-size:16px;width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--surface);color:var(--fg);min-width:0}
+textarea{resize:vertical;min-height:40px}
+.status{font-size:.9rem;color:var(--muted);min-height:1.5em}
+.status.err{color:var(--bad)}
+.notice{background:var(--warn-soft);color:var(--fg);border-radius:8px;padding:10px 12px;font-size:.9rem}
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;display:grid;gap:14px}
+
+/* top bar */
+.top{position:sticky;top:0;z-index:5;background:var(--bg);padding-top:calc(env(safe-area-inset-top,0px) + 12px);padding-bottom:10px;border-bottom:1px solid var(--line)}
+.top .wrap{display:grid;gap:10px}
+.titlebar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.count{font-family:var(--mono);font-size:.82rem;color:var(--muted)}
+.searchrow{display:flex;gap:8px}
+.searchrow input{flex:1}
+.searchrow select{width:auto;flex:0 0 auto}
+.menu{position:relative}
+.menu-list{position:absolute;right:0;top:calc(100% + 6px);background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);display:grid;min-width:220px;z-index:8;overflow:hidden}
+.menu-list button{border:0;border-radius:0;justify-content:flex-start;padding:12px 14px;background:transparent}
+.menu-list button+button{border-top:1px solid var(--line)}
+
+/* list */
+main{padding-block:12px calc(96px + env(safe-area-inset-bottom,0px))}
+.list{display:grid;gap:8px}
+.card{display:grid;grid-template-columns:84px minmax(0,1fr);gap:12px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px;cursor:pointer;text-align:left;width:100%;color:inherit;font:inherit}
+.thumb{width:84px;height:50px;border-radius:5px;object-fit:cover;background:var(--sunk);display:grid;place-items:center;color:var(--accent);font-family:var(--display);font-weight:700;font-size:1.05rem;border:1px solid var(--line);overflow:hidden}
+.card .n{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .t{color:var(--muted);font-size:.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .l{color:var(--muted);font-size:.8rem;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+mark{background:var(--accent-soft);color:inherit;border-radius:2px}
+.empty{padding:40px 20px;text-align:center;color:var(--muted);display:grid;gap:6px;justify-items:center}
+.empty strong{color:var(--fg);font-family:var(--display);font-size:1.05rem}
+.fab{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:6;border-radius:99px;padding:14px 20px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.2)}
+
+/* sheets */
+.sheet{position:fixed;inset:0;z-index:10;background:var(--bg);overflow-y:auto;-webkit-overflow-scrolling:touch}
+.sheet-head{position:sticky;top:0;z-index:2;background:var(--bg);padding-top:calc(env(safe-area-inset-top,0px) + 10px);padding-bottom:10px;border-bottom:1px solid var(--line)}
+.sheet-head .wrap{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sheet-body{padding-block:16px calc(40px + env(safe-area-inset-bottom,0px))}
+.sheet-body .wrap{display:grid;gap:16px}
+
+/* detail */
+.cardimg{width:100%;border-radius:10px;border:1px solid var(--line);background:var(--sunk);display:block}
+.noimg{border:1.5px dashed var(--line);border-radius:10px;padding:18px;text-align:center;color:var(--muted);font-size:.9rem}
+.who h2{font-size:1.4rem}
+.who .t{color:var(--muted)}
+.facts{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.fact{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 14px;border-top:1px solid var(--line)}
+.fact:first-child{border-top:0}
+.fact .k{font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
+.fact .v{overflow-wrap:anywhere;white-space:pre-wrap}
+.fact .v.mono{font-family:var(--mono);font-size:.92rem}
+.fact .acts{display:flex;gap:6px}
+.fact .acts button,.fact .acts a{padding:6px 10px;font-size:.85rem}
+
+/* scan + edit forms */
 label.drop{display:grid;place-items:center;text-align:center;gap:6px;border:1.5px dashed var(--line);border-radius:10px;padding:26px 16px;cursor:pointer;background:var(--sunk);color:var(--muted);position:relative}
-label.drop.over{border-color:var(--accent);color:var(--fg)}
 label.drop strong{color:var(--fg);font-family:var(--display);font-size:1.05rem}
 label.drop input{position:absolute;opacity:0;width:1px;height:1px}
 .thumbs{display:flex;gap:8px;flex-wrap:wrap}
 .thumbs figure{margin:0;position:relative}
 .thumbs img{width:96px;height:72px;object-fit:cover;border-radius:6px;border:1px solid var(--line);display:block}
-.thumbs button{position:absolute;top:-8px;right:-8px;padding:0;width:24px;height:24px;justify-content:center;border-radius:50%;font-size:14px}
-.status{font-size:.9rem;color:var(--muted);min-height:1.5em}
-.status.err{color:var(--bad)}
-.notice{background:var(--warn-soft);color:var(--fg);border-radius:8px;padding:10px 12px;font-size:.9rem}
-.queue{display:grid;gap:12px}
-.edit{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;padding:14px;display:grid;gap:12px;grid-template-columns:150px minmax(0,1fr)}
+.thumbs button{position:absolute;top:-8px;right:-8px;padding:0;width:24px;height:24px;border-radius:50%;font-size:14px}
+.edit{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;padding:14px;display:grid;gap:12px}
 .edit.low{border-left-color:var(--warn)}
-.edit .crop{width:150px;aspect-ratio:1.75;object-fit:contain;background:var(--sunk);border-radius:6px;border:1px solid var(--line)}
-.edit .side{display:grid;gap:6px;align-content:start}
+.edit .crop{width:100%;max-width:320px;border-radius:6px;border:1px solid var(--line);background:var(--sunk)}
 .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px;min-width:0}
 .fields .wide{grid-column:1/-1}
 .f{display:grid;gap:2px;min-width:0}
 .f span{font-size:.72rem;color:var(--muted);font-weight:500}
-input[type=text],input[type=search],input[type=password],textarea{font:inherit;font-size:16px;width:100%;border:1px solid var(--line);border-radius:6px;padding:7px 9px;background:var(--bg);color:var(--fg);min-width:0}
-textarea{resize:vertical;min-height:38px}
-.mono{font-family:var(--mono);font-size:.88rem}
+.mono{font-family:var(--mono)}
 .pill{font-size:.72rem;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--accent-soft);color:var(--accent);justify-self:start}
 .pill.warn{background:var(--warn-soft);color:var(--warn)}
-.actions{grid-column:1/-1;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
-.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.tools input[type=search]{flex:1 1 220px}
-.bank{display:grid;background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.entry{display:grid;grid-template-columns:auto 44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 14px;border-top:1px solid var(--line)}
-.entry:first-child{border-top:0}
-.entry input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
-.mono-badge{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font-family:var(--display);font-weight:700}
-.who{min-width:0}
-.who .n{font-weight:600}
-.who .t{color:var(--muted);font-size:.9rem}
-.who .c{display:flex;gap:4px 14px;flex-wrap:wrap;margin-top:4px;font-family:var(--mono);font-size:.82rem}
-.who .c a{color:var(--accent);text-decoration:none;overflow-wrap:anywhere}
-.flag{font-size:.7rem;color:var(--muted);font-family:var(--mono)}
-.entry-actions{display:flex;gap:2px}
-.empty{padding:36px 20px;text-align:center;color:var(--muted);display:grid;gap:6px;justify-items:center}
-.empty strong{color:var(--fg);font-family:var(--display);font-size:1.05rem}
-details.help{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-details.help summary{cursor:pointer;font-weight:600}
-details.help ol{margin:8px 0 0;padding-left:20px;color:var(--muted)}
-details.help li{margin:4px 0}
-.gate{max-width:420px;margin:12vh auto 0}
-.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:8px;font-size:.9rem;z-index:20;max-width:calc(100% - 32px)}
-@media (max-width:620px){
-  .edit{grid-template-columns:1fr}
-  .edit .crop{width:100%;max-width:280px}
-  .fields{grid-template-columns:1fr}
-  .entry{grid-template-columns:auto minmax(0,1fr) auto}
-  .mono-badge{display:none}
-}
+.actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.gate{max-width:420px;margin:14vh auto 0}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:8px;font-size:.9rem;z-index:20;max-width:calc(100% - 32px)}
+@media (max-width:560px){ .fields{grid-template-columns:1fr} }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div>
-      <h1>AmCard</h1>
-      <p class="sub">Photograph business cards, one or a whole table of them. Check what was read, save it, and add it to your iPhone contacts.</p>
+
+<!-- Passphrase gate -->
+<section id="gate" class="gutter" hidden>
+  <form class="panel gate" id="gateForm">
+    <h2 id="gateTitle">Unlock AmCard</h2>
+    <p class="sub" id="gateHelp">Enter your AmCard passphrase.</p>
+    <input type="password" id="pass" autocomplete="current-password" placeholder="Passphrase" aria-label="Passphrase">
+    <input type="password" id="pass2" autocomplete="new-password" placeholder="Repeat passphrase" aria-label="Repeat passphrase" hidden>
+    <button class="primary" type="submit" id="gateBtn">Unlock</button>
+    <span class="status" id="gateStatus" role="status"></span>
+  </form>
+</section>
+
+<div id="app" hidden>
+  <header class="top gutter">
+    <div class="wrap">
+      <div class="titlebar">
+        <div class="row" style="gap:10px"><h1>AmCard</h1><span class="count" id="count"></span></div>
+        <div class="menu">
+          <button class="ghost" id="menuBtn" aria-haspopup="true" aria-expanded="false" aria-label="More">•••</button>
+          <div class="menu-list" id="menuList" hidden>
+            <button id="backupBtn">Download backup (.zip)</button>
+            <button id="csvBtn">Download spreadsheet (.csv)</button>
+            <button id="lockBtn">Lock AmCard</button>
+          </div>
+        </div>
+      </div>
+      <div class="searchrow">
+        <input type="search" id="q" placeholder="Search cards" aria-label="Search cards" autocomplete="off">
+        <select id="sort" aria-label="Sort cards">
+          <option value="new">Newest</option>
+          <option value="name">Name</option>
+          <option value="company">Company</option>
+          <option value="city">City</option>
+        </select>
+      </div>
     </div>
-    <div class="row"><span class="count" id="count"></span><button class="ghost" id="lockBtn" hidden>Lock</button></div>
   </header>
 
-  <!-- Passphrase gate -->
-  <section id="gate" class="gate" hidden>
-    <form class="panel" id="gateForm">
-      <h2 id="gateTitle">Unlock AmCard</h2>
-      <p class="sub" id="gateHelp">Enter your AmCard passphrase.</p>
-      <input type="password" id="pass" autocomplete="current-password" placeholder="Passphrase" aria-label="Passphrase">
-      <input type="password" id="pass2" autocomplete="new-password" placeholder="Repeat passphrase" aria-label="Repeat passphrase" hidden>
-      <button class="primary" type="submit" id="gateBtn">Unlock</button>
-      <span class="status" id="gateStatus" role="status"></span>
-    </form>
-  </section>
-
-  <div id="app" hidden>
-    <div style="display:grid;gap:28px">
-      <div class="notice" id="noClaude" hidden>Reading cards is not switched on yet: the Anthropic API key is missing in Supabase. Add it as the secret <b>ANTHROPIC_API_KEY</b> under Edge Functions → Secrets.</div>
-
-      <section aria-labelledby="scanH">
-        <h2 id="scanH">Scan</h2>
-        <div class="panel">
-          <label class="drop" id="drop">
-            <input type="file" id="file" accept="image/*" multiple>
-            <strong>Take or choose photos</strong>
-            <span>Tap to use the camera or photo library. Lay several cards flat with a little space between them.</span>
-          </label>
-          <div class="thumbs" id="thumbs"></div>
-          <div class="row">
-            <button class="primary" id="readBtn" disabled>Read cards</button>
-            <span class="status" id="status" role="status"></span>
-          </div>
-        </div>
-      </section>
-
-      <section aria-labelledby="revH" id="review" hidden>
-        <div class="sechead">
-          <h2 id="revH">Check before saving</h2>
-          <div class="row">
-            <button id="discardAll" class="ghost">Discard all</button>
-            <button class="primary" id="saveAll">Save all</button>
-          </div>
-        </div>
-        <div class="queue" id="queue"></div>
-      </section>
-
-      <section aria-labelledby="bankH">
-        <div class="sechead">
-          <h2 id="bankH">Your cards</h2>
-          <span class="label">Saved in your Supabase</span>
-        </div>
-        <div class="tools">
-          <input type="search" id="q" placeholder="Search name, company, phone…" aria-label="Search cards">
-          <button id="selNew">Select not yet added</button>
-          <button id="selNone" class="ghost">Clear selection</button>
-        </div>
-        <div class="row">
-          <button class="primary" id="expIphone">Add to iPhone Contacts</button>
-          <button id="expCsv">Download CSV (Google)</button>
-          <span class="status" id="selInfo"></span>
-        </div>
-        <div class="panel" id="sendPanel" hidden>
-          <strong id="sendTitle">Contacts ready</strong>
-          <p class="sub" style="margin:0">Choose one way to add them. iOS then shows <b>Add All Contacts</b>.</p>
-          <p class="sub" id="sendNames" style="margin:0;font-size:.85rem"></p>
-          <div class="row">
-            <a class="btn primary" id="openSafari" target="_blank" rel="noopener">Open in Safari</a>
-            <button id="shareBtn">Share…</button>
-            <a class="btn" id="dlVcf" download="amcard-contacts.vcf">Download .vcf</a>
-          </div>
-          <p class="sub" style="margin:0;font-size:.85rem"><b>One contact:</b> Open in Safari, then Create New Contact.<br><b>Several on iPhone:</b> Share… → Save to Files, then open the file in the Files app and tap Add All Contacts.<br><b>Several on a computer:</b> Download .vcf, then import it at icloud.com/contacts (+ → Import Contact).</p>
-          <div class="row">
-            <button id="addedYes">They're in Contacts: mark as added</button>
-            <button class="ghost" id="addedClose">Close</button>
-          </div>
-        </div>
-        <div class="bank" id="bank"><div class="empty"><strong>Loading your cards…</strong></div></div>
-        <details class="help">
-          <summary>How adding to Contacts works</summary>
-          <ol>
-            <li>Turn on <b>Settings → [your name] → iCloud → Contacts</b> on your iPhone, so new contacts are backed up to iCloud.</li>
-            <li>Select cards (or none for all) and tap <b>Add to iPhone Contacts</b>.</li>
-            <li>In the panel that appears, tap <b>Share to Contacts…</b> or <b>Open in Safari</b>, then tap <b>Add All Contacts</b>.</li>
-            <li>Back in AmCard, tap <b>mark as added</b>. Next time, <b>Select not yet added</b> picks only new cards.</li>
-          </ol>
-        </details>
-      </section>
+  <main class="gutter">
+    <div class="wrap" style="display:grid;gap:12px">
+      <div class="notice" id="noClaude" hidden>Scanning is off: the Anthropic API key is missing in Supabase (Edge Functions → Secrets → ANTHROPIC_API_KEY).</div>
+      <span class="status" id="listStatus" role="status" style="min-height:0"></span>
+      <div class="list" id="list"><div class="empty"><strong>Loading your cards…</strong></div></div>
     </div>
-  </div>
+  </main>
+  <button class="primary fab" id="scanOpen">＋ Scan cards</button>
 </div>
+
+<!-- Scan sheet -->
+<section class="sheet" id="scanSheet" hidden aria-labelledby="scanH">
+  <div class="sheet-head gutter"><div class="wrap">
+    <h2 id="scanH">Scan cards</h2>
+    <button class="ghost" id="scanClose">Close</button>
+  </div></div>
+  <div class="sheet-body gutter"><div class="wrap">
+    <div class="panel">
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="image/*" multiple>
+        <strong>Take or choose photos</strong>
+        <span>Lay up to 10 cards flat, with a little space between them, on a plain table. Several photos are fine.</span>
+      </label>
+      <div class="thumbs" id="thumbs"></div>
+      <div class="row">
+        <button class="primary" id="readBtn" disabled>Read cards</button>
+        <span class="status" id="scanStatus" role="status"></span>
+      </div>
+    </div>
+    <div id="review" hidden style="display:grid;gap:12px">
+      <div class="row" style="justify-content:space-between">
+        <strong id="reviewTitle">Check before saving</strong>
+        <div class="row"><button class="ghost" id="discardAll">Discard all</button><button class="primary" id="saveAll">Save all</button></div>
+      </div>
+      <div id="queue" style="display:grid;gap:12px"></div>
+    </div>
+  </div></div>
+</section>
+
+<!-- Card detail sheet -->
+<section class="sheet" id="detailSheet" hidden aria-labelledby="dName">
+  <div class="sheet-head gutter"><div class="wrap">
+    <button class="ghost" id="detailBack">‹ All cards</button>
+    <div class="row"><button class="ghost" id="detailEdit">Edit</button></div>
+  </div></div>
+  <div class="sheet-body gutter"><div class="wrap" id="detailBody"></div></div>
+</section>
+
 <div class="toast" id="toast" hidden></div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
 (() => {
 const API = "https://nkfyhddsathizcehoqzn.supabase.co/functions/v1/amcard";
 const $ = id => document.getElementById(id);
+// [key, label, kind, wide]  kind: "tel" | "email" | "url" | ""
 const FIELDS = [
   ["firstName","First name"],["lastName","Last name"],["title","Position"],["company","Company"],
-  ["department","Department"],["mobile","Mobile",1],["phone","Office phone",1],["email","Email",1],
-  ["email2","Other email",1],["website","Website",1],["address","Address",0,1],["notes","Notes",0,1]
+  ["department","Department"],["mobile","Mobile","tel"],["phone","Office phone","tel"],["email","Email","email"],
+  ["email2","Other email","email"],["website","Website","url"],["city","City"],["country","Country"],
+  ["address","Address","",1],["notes","Notes","",1]
 ];
-const state = { photos: [], pending: [], cards: [], selected: new Set(), q: "" };
+const state = { photos: [], pending: [], cards: [], q: "", sort: "new", open: null, editing: false };
 const store = { get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }, set(k,v){ try { v==null?localStorage.removeItem(k):localStorage.setItem(k,v); } catch(e){} } };
 let pass = store.get("amcard.pass") || "";
+state.sort = store.get("amcard.sort") || "new";
 
-function toast(msg){ const t=$("toast"); t.textContent=msg; t.hidden=false; clearTimeout(toast._t); toast._t=setTimeout(()=>t.hidden=true,3500); }
+function toast(msg){ const t=$("toast"); t.textContent=msg; t.hidden=false; clearTimeout(toast._t); toast._t=setTimeout(()=>t.hidden=true,2600); }
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g,c=>(c^crypto.getRandomValues(new Uint8Array(1))[0]&15>>c/4).toString(16));
 const clean = v => (v==null ? "" : String(v).trim());
+const fold = s => String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase();
 const fullName = c => [c.firstName,c.lastName].filter(Boolean).join(" ") || c.company || "Unnamed card";
-const initials = c => (((c.firstName||"")[0]||"") + ((c.lastName||"")[0]||"")) || (c.company||"?")[0];
+const initials = c => ((((c.firstName||"")[0]||"") + ((c.lastName||"")[0]||"")) || (c.company||"?")[0]).toUpperCase();
+const place = c => [c.city,c.country].filter(Boolean).join(", ");
 
 async function api(path, opts={}){
   const res = await fetch(API+path, { ...opts, headers: { "content-type":"application/json", "x-amcard-key": pass, ...(opts.headers||{}) } });
@@ -234,9 +247,9 @@ async function api(path, opts={}){
 
 /* ---------- gate ---------- */
 let setupMode = false;
-function lock(msg){ pass=""; store.set("amcard.pass",null); showGate(msg); }
+function lock(msg){ pass=""; store.set("amcard.pass",null); closeSheets(); showGate(msg); }
 function showGate(msg){
-  $("app").hidden=true; $("gate").hidden=false; $("lockBtn").hidden=true; $("count").textContent="";
+  $("app").hidden=true; $("gate").hidden=false;
   $("gateTitle").textContent = setupMode ? "Set up AmCard" : "Unlock AmCard";
   $("gateHelp").textContent = setupMode ? "Choose a passphrase (8+ characters). You'll enter it once on each device." : "Enter your AmCard passphrase.";
   $("pass2").hidden=!setupMode; $("gateBtn").textContent = setupMode ? "Create passphrase" : "Unlock";
@@ -248,24 +261,170 @@ $("gateForm").addEventListener("submit", async e => {
   if (setupMode){
     if (p.length<8) return showGate("Use at least 8 characters.");
     if (p!==$("pass2").value) return showGate("The two passphrases don't match.");
-    try { await api("/setup",{method:"POST",body:JSON.stringify({passphrase:p})}); }
-    catch(err){ return showGate(err.message); }
+    try { await api("/setup",{method:"POST",body:JSON.stringify({passphrase:p})}); } catch(err){ return showGate(err.message); }
     setupMode=false;
   }
   pass=p; store.set("amcard.pass",p); $("pass").value=""; $("pass2").value="";
   openApp();
 });
-$("lockBtn").onclick=()=>lock();
 
 async function openApp(){
   try { await loadCards(); } catch(e){ if (e.message!=="locked") showGate(e.message); return; }
-  $("gate").hidden=true; $("app").hidden=false; $("lockBtn").hidden=false;
+  $("gate").hidden=true; $("app").hidden=false;
+  // One-time tidy-up: fill in city/country for cards saved before those fields existed.
+  if (state.cards.some(c=>c.address && !c.city)){
+    api("/enrich",{method:"POST"}).then(r=>{ if (r?.updated) loadCards(); }).catch(()=>{});
+  }
 }
 
-/* ---------- photos ---------- */
+/* ---------- menu ---------- */
+$("menuBtn").onclick=e=>{ e.stopPropagation(); const l=$("menuList"); l.hidden=!l.hidden; $("menuBtn").setAttribute("aria-expanded",String(!l.hidden)); };
+document.addEventListener("click",()=>{ $("menuList").hidden=true; $("menuBtn").setAttribute("aria-expanded","false"); });
+$("lockBtn").onclick=()=>lock();
+
+/* ---------- list & search ---------- */
+async function loadCards(){ const { cards } = await api("/cards"); state.cards=cards; renderList(); if (state.open) renderDetail(); }
+function haystack(c){ return fold(FIELDS.map(([f])=>c[f]||"").join(" ")+" "+(c.mobile||"").replace(/\D/g,"")+" "+(c.phone||"").replace(/\D/g,"")); }
+function matches(c, words){ if (!words.length) return true; const h=haystack(c); return words.every(w=>h.includes(w)); }
+const SORTS = {
+  new: (a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)),
+  name: (a,b)=>fold(a.lastName||a.firstName||a.company).localeCompare(fold(b.lastName||b.firstName||b.company)),
+  company: (a,b)=>fold(a.company).localeCompare(fold(b.company)) || fold(a.lastName).localeCompare(fold(b.lastName)),
+  city: (a,b)=>fold(a.city||"~").localeCompare(fold(b.city||"~")) || fold(a.company).localeCompare(fold(b.company)),
+};
+function highlight(el, text, words){
+  el.textContent="";
+  if (!words.length || !text){ el.textContent=text; return; }
+  const f=fold(text); let i=0; const marks=[];
+  for (const w of words){ let p=f.indexOf(w); while(p>=0){ marks.push([p,p+w.length]); p=f.indexOf(w,p+w.length); } }
+  marks.sort((a,b)=>a[0]-b[0]);
+  for (const [s,e] of marks){ if (s<i) continue; el.append(text.slice(i,s)); const m=document.createElement("mark"); m.textContent=text.slice(s,e); el.append(m); i=e; }
+  el.append(text.slice(i));
+}
+function thumb(c, cls="thumb"){
+  if (c.imageUrl){ const im=document.createElement("img"); im.className=cls; im.src=c.imageUrl; im.alt=""; im.loading="lazy"; return im; }
+  const d=document.createElement("div"); d.className=cls; d.textContent=initials(c); return d;
+}
+function renderList(){
+  const words = fold(state.q).split(/\s+/).filter(Boolean);
+  const shown = state.cards.filter(c=>matches(c,words)).sort(SORTS[state.sort]||SORTS.new);
+  $("count").textContent = state.q ? `${shown.length} of ${state.cards.length}` : `${state.cards.length} card${state.cards.length===1?"":"s"}`;
+  const box=$("list"); box.replaceChildren();
+  if (!shown.length){
+    const e=document.createElement("div"); e.className="empty";
+    const s=document.createElement("strong"), p=document.createElement("span");
+    if (state.cards.length){ s.textContent="No cards match"; p.textContent="Try part of a name, a company, a city or a phone number."; }
+    else { s.textContent="No cards yet"; p.textContent="Tap Scan cards and photograph a few business cards laid out on a table."; }
+    e.append(s,p); box.append(e); return;
+  }
+  for (const c of shown){
+    const b=document.createElement("button"); b.className="card"; b.type="button";
+    const info=document.createElement("div"); info.style.minWidth="0";
+    const n=document.createElement("div"); n.className="n"; highlight(n, fullName(c), words);
+    const t=document.createElement("div"); t.className="t"; highlight(t, [c.title,c.company].filter(Boolean).join(" · "), words);
+    const l=document.createElement("div"); l.className="l"; highlight(l, place(c) || c.mobile || c.phone || c.email || "", words);
+    info.append(n); if (t.textContent) info.append(t); if (l.textContent) info.append(l);
+    b.append(thumb(c), info);
+    b.onclick=()=>openDetail(c.id);
+    box.append(b);
+  }
+}
+$("q").addEventListener("input",e=>{ state.q=e.target.value.trim(); renderList(); });
+$("sort").value=state.sort;
+$("sort").addEventListener("change",e=>{ state.sort=e.target.value; store.set("amcard.sort",state.sort); renderList(); });
+
+/* ---------- card detail ---------- */
+function closeSheets(){ ["detailSheet","scanSheet"].forEach(id=>$(id).hidden=true); document.body.style.overflow=""; state.open=null; state.editing=false; }
+function openDetail(id){ state.open=id; state.editing=false; $("detailSheet").hidden=false; document.body.style.overflow="hidden"; $("detailSheet").scrollTop=0; renderDetail(); }
+$("detailBack").onclick=()=>{ $("detailSheet").hidden=true; document.body.style.overflow=""; state.open=null; state.editing=false; };
+$("detailEdit").onclick=()=>{ state.editing=!state.editing; renderDetail(); };
+
+async function copy(text, what){
+  try { await navigator.clipboard.writeText(text); toast(`${what} copied`); }
+  catch(e){ toast("Copy didn't work here. Press and hold the text to copy it."); }
+}
+function factRow(label, value, kind){
+  const r=document.createElement("div"); r.className="fact";
+  const left=document.createElement("div"); left.style.minWidth="0";
+  const k=document.createElement("div"); k.className="k"; k.textContent=label;
+  const v=document.createElement("div"); v.className="v"+(kind==="tel"||kind==="email"?" mono":""); v.textContent=value;
+  left.append(k,v);
+  const acts=document.createElement("div"); acts.className="acts";
+  const cp=document.createElement("button"); cp.textContent="Copy"; cp.onclick=()=>copy(value,label);
+  acts.append(cp);
+  const href = kind==="tel" ? "tel:"+value.replace(/[^\d+]/g,"") : kind==="email" ? "mailto:"+value : kind==="url" ? (/^https?:/i.test(value)?value:"https://"+value) : "";
+  if (href){ const a=document.createElement("a"); a.className="btn"; a.href=href; if(kind==="url"){a.target="_blank";a.rel="noopener";} a.textContent = kind==="tel"?"Call":kind==="email"?"Email":"Open"; acts.append(a); }
+  r.append(left,acts); return r;
+}
+function renderDetail(){
+  const c=state.cards.find(x=>x.id===state.open); const body=$("detailBody"); body.replaceChildren();
+  if (!c){ $("detailSheet").hidden=true; state.open=null; return; }
+  $("detailEdit").textContent = state.editing ? "Cancel" : "Edit";
+  if (c.imageUrl){ const im=document.createElement("img"); im.className="cardimg"; im.src=c.imageUrl; im.alt="Photo of the card"; body.append(im); }
+  else { const n=document.createElement("div"); n.className="noimg"; n.textContent="No photo for this card (saved before AmCard kept card photos)."; body.append(n); }
+  if (state.editing){ body.append(editForm(c, { onSave: async (card)=>{ await saveCards([card]); state.editing=false; renderDetail(); }, onDelete: ()=>deleteCard(c) })); return; }
+  const who=document.createElement("div"); who.className="who";
+  const h=document.createElement("h2"); h.id="dName"; h.textContent=fullName(c);
+  const t=document.createElement("div"); t.className="t"; t.textContent=[c.title,c.department,c.company].filter(Boolean).join(" · ");
+  who.append(h); if (t.textContent) who.append(t); body.append(who);
+  const facts=document.createElement("div"); facts.className="facts";
+  for (const [f,label,kind] of FIELDS){
+    if (["firstName","lastName","title","department","city","country","notes"].includes(f) || !c[f]) continue;
+    facts.append(factRow(label, c[f], kind));
+  }
+  if (place(c)) facts.append(factRow("City", place(c), ""));
+  if (c.notes) facts.append(factRow("Notes", c.notes, ""));
+  if (facts.children.length) body.append(facts);
+  const meta=document.createElement("p"); meta.className="sub"; meta.style.fontSize=".82rem";
+  meta.textContent = "Scanned "+String(c.createdAt||"").slice(0,10);
+  body.append(meta);
+}
+
+/* ---------- edit form (used for scanned cards and saved cards) ---------- */
+function editForm(card, { onSave, onDiscard, onDelete }){
+  const el=document.createElement("article"); el.className="edit"+(card.confidence==="low"&&card.isNew?" low":"");
+  if (card.isNew){
+    if (card.cropUrl){ const im=document.createElement("img"); im.className="crop"; im.src=card.cropUrl; im.alt="The card as photographed"; el.append(im); }
+    const pill=document.createElement("span"); pill.className="pill"+(card.confidence==="low"?" warn":"");
+    pill.textContent = card.confidence==="low" ? "Check carefully" : "Read clearly"; el.append(pill);
+  }
+  const draft={...card};
+  const g=document.createElement("div"); g.className="fields";
+  for (const [f,label,kind,wide] of FIELDS){
+    const l=document.createElement("label"); l.className="f"+(wide?" wide":"");
+    const s=document.createElement("span"); s.textContent=label;
+    const inp=document.createElement(wide?"textarea":"input"); if(!wide) inp.type="text";
+    inp.id=`f-${card.id}-${f}`; inp.value=card[f]||""; if(kind==="tel"||kind==="email") inp.classList.add("mono"); if(wide) inp.rows=2;
+    if (kind==="email"){ inp.inputMode="email"; inp.autocapitalize="off"; }
+    if (kind==="tel") inp.inputMode="tel";
+    inp.addEventListener("input",()=>{ draft[f]=inp.value; card[f]=inp.value; });
+    l.append(s,inp); g.append(l);
+  }
+  el.append(g);
+  const acts=document.createElement("div"); acts.className="actions";
+  if (onDelete){ const d=document.createElement("button"); d.className="ghost danger"; d.textContent="Delete card";
+    d.onclick=()=>{ if (d.dataset.armed!=="1"){ d.dataset.armed="1"; d.textContent="Tap again to delete"; setTimeout(()=>{d.dataset.armed="";d.textContent="Delete card";},3000); return; } onDelete(); };
+    acts.append(d); }
+  if (onDiscard){ const d=document.createElement("button"); d.className="ghost"; d.textContent="Discard"; d.onclick=onDiscard; acts.append(d); }
+  const s=document.createElement("button"); s.className="primary"; s.textContent="Save";
+  s.onclick=async()=>{ s.disabled=true; try { await onSave(draft); } finally { s.disabled=false; } };
+  acts.append(s); el.append(acts);
+  return el;
+}
+async function deleteCard(c){
+  try { await api("/cards/"+c.id,{method:"DELETE"}); $("detailSheet").hidden=true; document.body.style.overflow=""; state.open=null; await loadCards(); toast("Deleted "+fullName(c)); }
+  catch(e){ if (e.message!=="locked") toast("Couldn't delete: "+e.message); }
+}
+
+/* ---------- scanning ---------- */
+$("scanOpen").onclick=()=>{ $("scanSheet").hidden=false; document.body.style.overflow="hidden"; };
+$("scanClose").onclick=()=>{
+  if (state.pending.length && $("scanClose").dataset.armed!=="1"){ $("scanClose").dataset.armed="1"; $("scanClose").textContent="Close without saving?"; setTimeout(()=>{$("scanClose").dataset.armed="";$("scanClose").textContent="Close";},3000); return; }
+  state.pending=[]; renderQueue(); $("scanSheet").hidden=true; document.body.style.overflow="";
+};
 function addFiles(list){
   for (const f of list){ if (!f.type.startsWith("image/") && !/\.(heic|heif|jpe?g|png|webp)$/i.test(f.name)) continue;
-    state.photos.push({ id: uid(), file: f, url: URL.createObjectURL(f) }); }
+    state.photos.push({ id: uid(), url: URL.createObjectURL(f) }); }
   renderThumbs();
 }
 function renderThumbs(){
@@ -280,29 +439,26 @@ function renderThumbs(){
 }
 $("file").addEventListener("change", e => { addFiles(e.target.files); e.target.value=""; });
 const drop=$("drop");
-["dragenter","dragover"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add("over");}));
-["dragleave","drop"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove("over");}));
-drop.addEventListener("drop", e => addFiles(e.dataTransfer.files));
+["dragenter","dragover"].forEach(ev=>drop.addEventListener(ev,e=>e.preventDefault()));
+drop.addEventListener("drop", e => { e.preventDefault(); addFiles(e.dataTransfer.files); });
 
 function loadImage(url){ return new Promise((res,rej)=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=()=>rej(new Error("This photo format can't be opened here. Try a JPEG.")); i.src=url; }); }
-function toB64(canvas){ return canvas.toDataURL("image/jpeg",.88).split(",")[1]; }
 function draw(img, sx, sy, sw, sh, maxSide){
   const s=Math.min(1,maxSide/Math.max(sw,sh)), c=document.createElement("canvas");
   c.width=Math.round(sw*s); c.height=Math.round(sh*s);
   c.getContext("2d").drawImage(img,sx,sy,sw,sh,0,0,c.width,c.height); return c;
 }
-function crop(img, box, pad=.035){
+function cropBox(img, box, pad){
   let [x0,y0,x1,y1]=(box||[]).map(Number); if (![x0,y0,x1,y1].every(Number.isFinite)) return null;
   x0=Math.max(0,x0-pad); y0=Math.max(0,y0-pad); x1=Math.min(1,x1+pad); y1=Math.min(1,y1+pad);
   if (x1-x0<.03||y1-y0<.03) return null;
-  const W=img.naturalWidth,H=img.naturalHeight;
-  return draw(img,x0*W,y0*H,(x1-x0)*W,(y1-y0)*H,1568);
+  return [x0*img.naturalWidth, y0*img.naturalHeight, (x1-x0)*img.naturalWidth, (y1-y0)*img.naturalHeight];
 }
-const asImage = c => ({ media_type:"image/jpeg", data: toB64(c) });
+const b64 = (canvas,q=.88) => canvas.toDataURL("image/jpeg",q).split(",")[1];
 
 $("readBtn").onclick = async () => {
   if (!state.photos.length) return;
-  const st=$("status"); st.classList.remove("err"); $("readBtn").disabled=true;
+  const st=$("scanStatus"); st.classList.remove("err"); $("readBtn").disabled=true;
   const photos=[...state.photos]; let found=0;
   try {
     for (let i=0;i<photos.length;i++){
@@ -310,180 +466,89 @@ $("readBtn").onclick = async () => {
       st.textContent = "Finding cards"+tag+"… this can take up to a minute.";
       const img = await loadImage(p.url);
       const full = draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
-      let { cards } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"locate",images:[asImage(full)]})});
-      const crops = cards.map(c => crop(img,c.box));
-      // With several cards in one photo, read each again from its own close-up so small print stays legible.
-      if (cards.length>1 && crops.every(Boolean)){
+      const { cards } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"locate",images:[{media_type:"image/jpeg",data:b64(full)}]})});
+      const boxes = cards.map(c=>cropBox(img,c.box,.035));
+      // Several cards in one photo: read each again from its own close-up so small print stays legible.
+      if (cards.length>1 && boxes.every(Boolean)){
         for (let s=0;s<cards.length;s+=5){
-          const part=crops.slice(s,s+5);
+          const part=boxes.slice(s,s+5).map(bx=>({media_type:"image/jpeg",data:b64(draw(img,...bx,1568))}));
           st.textContent = `Reading cards ${s+1}–${s+part.length} of ${cards.length}${tag}…`;
-          const { cards: read } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"read",images:part.map(asImage)})});
+          const { cards: read } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"read",images:part})});
           read.forEach((r,k)=>{ if (FIELDS.some(([f])=>clean(r[f]))) cards[s+k]={...cards[s+k],...r}; });
         }
       }
       cards.forEach((c,k)=>{
-        const card={ id:uid(), isNew:true }; for (const [f] of FIELDS) card[f]=clean(c[f]);
-        card.confidence = c.confidence==="low" ? "low" : "high";
-        card.cropUrl = crops[k] ? crops[k].toDataURL("image/jpeg",.8) : p.url;
-        if (FIELDS.some(([f])=>card[f])) { state.pending.push(card); found++; }
+        const card={ id:uid(), isNew:true, confidence: c.confidence==="low"?"low":"high" };
+        for (const [f] of FIELDS) card[f]=clean(c[f]);
+        if (!FIELDS.some(([f])=>card[f])) return;
+        // The saved photo is the card cut out with a small margin; with no box, the whole photo.
+        const bx = cropBox(img,c.box,.015);
+        const keep = bx ? draw(img,...bx,1200) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1200);
+        card.image = b64(keep,.82); card.cropUrl = keep.toDataURL("image/jpeg",.7);
+        state.pending.push(card); found++;
       });
-      state.photos=state.photos.filter(q=>q!==p); renderThumbs(); renderQueue();
+      URL.revokeObjectURL(p.url); state.photos=state.photos.filter(q=>q!==p); renderThumbs(); renderQueue();
     }
-    st.textContent = found ? `Found ${found} card${found>1?"s":""}. Check them below, then save.` : "No business cards found in that photo.";
+    st.textContent = found ? `Found ${found} card${found>1?"s":""}. Check them, then tap Save all.` : "No business cards found in that photo.";
   } catch(e){
     if (e.message!=="locked"){ st.textContent=e.message; st.classList.add("err"); }
   } finally { renderThumbs(); }
 };
-
-/* ---------- review ---------- */
-function fieldGrid(card){
-  const g=document.createElement("div"); g.className="fields";
-  for (const [f,label,mono,wide] of FIELDS){
-    const l=document.createElement("label"); l.className="f"+(wide?" wide":"");
-    const s=document.createElement("span"); s.textContent=label;
-    const inp=document.createElement(wide?"textarea":"input"); if(!wide) inp.type="text";
-    inp.id=`f-${card.id}-${f}`; inp.value=card[f]||""; if(mono) inp.classList.add("mono"); if(wide) inp.rows=1;
-    if (f==="email"||f==="email2") { inp.inputMode="email"; inp.autocapitalize="off"; }
-    if (f==="mobile"||f==="phone") inp.inputMode="tel";
-    inp.addEventListener("input",()=>{ card[f]=inp.value; });
-    l.append(s,inp); g.append(l);
-  }
-  return g;
-}
 function renderQueue(){
   const q=$("queue"); q.replaceChildren(); $("review").hidden=!state.pending.length;
+  $("reviewTitle").textContent = `${state.pending.length} card${state.pending.length===1?"":"s"} to check`;
   for (const card of state.pending){
-    const el=document.createElement("article"); el.className="edit"+(card.confidence==="low"?" low":"");
-    const side=document.createElement("div"); side.className="side";
-    if (card.cropUrl){ const im=document.createElement("img"); im.className="crop"; im.src=card.cropUrl; im.alt="The card as photographed"; side.append(im); }
-    const pill=document.createElement("span"); pill.className="pill"+(card.confidence==="low"?" warn":"");
-    pill.textContent = !card.isNew ? "Editing" : card.confidence==="low" ? "Check carefully" : "Read clearly";
-    side.append(pill);
-    const acts=document.createElement("div"); acts.className="actions";
-    const del=document.createElement("button"); del.className="ghost"; del.textContent = card.isNew ? "Discard" : "Cancel";
-    del.onclick=()=>{ state.pending=state.pending.filter(c=>c!==card); renderQueue(); };
-    const save=document.createElement("button"); save.className="primary"; save.textContent="Save";
-    save.onclick=()=>saveCards([card]);
-    acts.append(del,save);
-    el.append(side, fieldGrid(card), acts); q.append(el);
+    q.append(editForm(card,{
+      onSave: async ()=>{ await saveCards([card]); },
+      onDiscard: ()=>{ state.pending=state.pending.filter(c=>c!==card); renderQueue(); },
+    }));
   }
 }
 $("discardAll").onclick=()=>{ state.pending=[]; renderQueue(); };
-$("saveAll").onclick=()=>saveCards([...state.pending]);
+$("saveAll").onclick=async()=>{ $("saveAll").disabled=true; try { await saveCards([...state.pending]); } finally { $("saveAll").disabled=false; } };
 
 async function saveCards(list){
   if (!list.length) return;
-  const payload = list.map(c=>{ const r={id:c.id,confidence:c.confidence}; for (const [f] of FIELDS) r[f]=clean(c[f]); return r; });
   try {
-    await api("/cards",{method:"PUT",body:JSON.stringify({cards:payload})});
-    state.pending=state.pending.filter(c=>!list.includes(c)); renderQueue();
-    await loadCards(); toast(`Saved ${list.length} card${list.length>1?"s":""}`);
-  } catch(e){ if (e.message!=="locked") toast("Couldn't save: "+e.message); }
+    for (let i=0;i<list.length;i+=5){
+      const part=list.slice(i,i+5).map(c=>{ const r={id:c.id,confidence:c.confidence||"high"}; for (const [f] of FIELDS) r[f]=clean(c[f]); if (c.image) r.image=c.image; return r; });
+      await api("/cards",{method:"PUT",body:JSON.stringify({cards:part})});
+      const ids=new Set(part.map(p=>p.id)); state.pending=state.pending.filter(c=>!ids.has(c.id));
+    }
+    renderQueue(); await loadCards();
+    toast(`Saved ${list.length} card${list.length>1?"s":""}`);
+    if (!state.pending.length && !$("scanSheet").hidden){ $("scanSheet").hidden=true; document.body.style.overflow=""; $("scanStatus").textContent=""; }
+  } catch(e){ if (e.message!=="locked") toast("Couldn't save: "+e.message); throw e; }
 }
 
-/* ---------- bank ---------- */
-async function loadCards(){ const { cards } = await api("/cards"); state.cards=cards; for (const id of [...state.selected]) if(!cards.some(c=>c.id===id)) state.selected.delete(id); renderBank(); }
-function matches(c){ if(!state.q) return true; const hay=FIELDS.map(([f])=>c[f]||"").join(" ").toLowerCase(); return state.q.split(/\s+/).every(w=>hay.includes(w)); }
-function link(href,text){ const a=document.createElement("a"); a.href=href; a.textContent=text; return a; }
-function renderBank(){
-  const box=$("bank"); box.replaceChildren();
-  $("count").textContent = `${state.cards.length} card${state.cards.length===1?"":"s"}`;
-  const shown=state.cards.filter(matches);
-  if (!shown.length){
-    const e=document.createElement("div"); e.className="empty";
-    const s=document.createElement("strong"), p=document.createElement("span");
-    if (state.cards.length){ s.textContent="No cards match"; p.textContent="Try a different name, company or number."; }
-    else { s.textContent="No cards yet"; p.textContent="Scan a photo above. Saved cards appear here on every device you unlock."; }
-    e.append(s,p); box.append(e); updateSel(); return;
-  }
-  for (const c of shown){
-    const row=document.createElement("div"); row.className="entry";
-    const cb=document.createElement("input"); cb.type="checkbox"; cb.checked=state.selected.has(c.id);
-    cb.setAttribute("aria-label","Select "+fullName(c));
-    cb.onchange=()=>{ cb.checked?state.selected.add(c.id):state.selected.delete(c.id); updateSel(); };
-    const badge=document.createElement("div"); badge.className="mono-badge"; badge.textContent=initials(c).toUpperCase();
-    const who=document.createElement("div"); who.className="who";
-    const n=document.createElement("div"); n.className="n"; n.textContent=fullName(c);
-    const t=document.createElement("div"); t.className="t"; t.textContent=[c.title,c.company].filter(Boolean).join(" · ");
-    const k=document.createElement("div"); k.className="c";
-    if (c.mobile) k.append(link("tel:"+c.mobile.replace(/[^\d+]/g,""),c.mobile));
-    if (c.phone) k.append(link("tel:"+c.phone.replace(/[^\d+]/g,""),c.phone));
-    if (c.email) k.append(link("mailto:"+c.email,c.email));
-    const fl=document.createElement("span"); fl.className="flag"; fl.textContent = c.exportedAt ? "in Contacts since "+String(c.exportedAt).slice(0,10) : "not in Contacts yet";
-    k.append(fl);
-    who.append(n); if (t.textContent) who.append(t); who.append(k);
-    const acts=document.createElement("div"); acts.className="entry-actions";
-    const ed=document.createElement("button"); ed.className="ghost"; ed.textContent="Edit";
-    ed.onclick=()=>{ if(!state.pending.some(p=>p.id===c.id)){ state.pending.unshift({...c,isNew:false,cropUrl:""}); renderQueue(); } $("review").scrollIntoView({behavior:"smooth"}); };
-    const del=document.createElement("button"); del.className="ghost danger"; del.textContent="Delete";
-    del.onclick=async()=>{
-      if (del.dataset.armed!=="1"){ del.dataset.armed="1"; del.textContent="Confirm"; setTimeout(()=>{del.dataset.armed="";del.textContent="Delete";},3000); return; }
-      try { await api("/cards/"+c.id,{method:"DELETE"}); state.selected.delete(c.id); await loadCards(); toast("Deleted "+fullName(c)); }
-      catch(e){ if (e.message!=="locked") toast("Couldn't delete: "+e.message); }
-    };
-    acts.append(ed,del);
-    row.append(cb,badge,who,acts); box.append(row);
-  }
-  updateSel();
+/* ---------- backup ---------- */
+const CSV_COLS = [["firstName","First name"],["lastName","Last name"],["title","Position"],["company","Company"],["department","Department"],["mobile","Mobile"],["phone","Office phone"],["email","Email"],["email2","Other email"],["website","Website"],["address","Address"],["city","City"],["country","Country"],["notes","Notes"],["createdAt","Scanned"]];
+function csvText(cards){
+  const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
+  return "﻿"+[CSV_COLS.map(c=>q(c[1])).join(","), ...cards.map(c=>CSV_COLS.map(([k])=>q(k==="createdAt"?String(c[k]||"").slice(0,10):c[k])).join(","))].join("\r\n");
 }
-function updateSel(){
-  const n=state.selected.size;
-  const key=[...state.selected].sort().join(",");
-  if (key!==updateSel.last){ updateSel.last=key; $("sendPanel").hidden=true; }
-  $("selInfo").textContent = n ? `${n} selected.` : state.cards.length ? `Nothing selected: buttons use all ${state.cards.length} cards.` : "";
-  ["expIphone","expCsv"].forEach(id=>$(id).disabled=!state.cards.length);
+function saveBlob(blob, name){
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),10000);
 }
-$("q").addEventListener("input",e=>{ state.q=e.target.value.trim().toLowerCase(); renderBank(); });
-$("selNew").onclick=()=>{ state.selected=new Set(state.cards.filter(c=>!c.exportedAt).map(c=>c.id)); renderBank(); if(!state.selected.size) toast("Every card is already in Contacts."); };
-$("selNone").onclick=()=>{ state.selected.clear(); renderBank(); };
-const chosen = () => state.selected.size ? state.cards.filter(c=>state.selected.has(c.id)) : state.cards;
-
-/* ---------- export ---------- */
-// Sending contacts: the app prepares a .vcf, then the user hands it to iOS by sharing it
-// (share sheet → Contacts / Save to Files) or by opening its link in Safari. The file is fetched
-// before the panel's buttons are tapped, because iOS only opens the share sheet straight from a tap.
-const send = { ids: [], file: null };
-$("expIphone").onclick=async()=>{
-  const list=chosen(); if(!list.length) return;
-  $("expIphone").disabled=true;
+const today = () => new Date().toISOString().slice(0,10);
+$("csvBtn").onclick=()=>saveBlob(new Blob([csvText(state.cards)],{type:"text/csv"}),`AmCard-${today()}.csv`);
+$("backupBtn").onclick=async()=>{
+  const st=$("listStatus"); st.classList.remove("err");
   try {
-    const ids=list.map(c=>c.id);
-    const { url } = await api("/export",{method:"POST",body:JSON.stringify({ids})});
-    const text = await (await fetch(url)).text();
-    send.ids=ids;
-    send.file=new File([text],"AmCard contacts.vcf",{type:"text/vcard"});
-    if ($("dlVcf").href.startsWith("blob:")) URL.revokeObjectURL($("dlVcf").href);
-    $("dlVcf").href=URL.createObjectURL(send.file);
-    $("openSafari").href=url;
-    $("openSafari").target="amcard-"+Date.now(); // a fresh Safari tab every time, never an old one
-    const names=list.map(fullName);
-    $("sendNames").textContent = names.length<=4 ? names.join(", ") : names.slice(0,3).join(", ")+` and ${names.length-3} more`;
-    $("sendTitle").textContent=`${ids.length} contact${ids.length>1?"s":""} ready`;
-    $("shareBtn").hidden = !(navigator.canShare && navigator.canShare({files:[send.file]}));
-    $("sendPanel").hidden=false; $("sendPanel").scrollIntoView({behavior:"smooth",block:"center"});
-  } catch(e){ if (e.message!=="locked") toast("Couldn't prepare contacts: "+e.message); }
-  finally { $("expIphone").disabled=false; }
-};
-$("shareBtn").onclick=async()=>{
-  try { await navigator.share({files:[send.file]}); }
-  catch(e){ if (e.name!=="AbortError") toast("Sharing didn't work here. Try Open in Safari."); }
-};
-$("addedYes").onclick=async()=>{
-  try {
-    await api("/cards/added",{method:"POST",body:JSON.stringify({ids:send.ids})});
-    $("sendPanel").hidden=true; state.selected.clear(); await loadCards();
-    toast(`Marked ${send.ids.length} card${send.ids.length>1?"s":""} as added`);
-  } catch(e){ if (e.message!=="locked") toast("Couldn't update: "+e.message); }
-};
-$("addedClose").onclick=()=>{ $("sendPanel").hidden=true; };
-$("expCsv").onclick=()=>{
-  const list=chosen(); if(!list.length) return;
-  const H=["First Name","Last Name","Organization Name","Organization Department","Organization Title","Phone 1 - Label","Phone 1 - Value","Phone 2 - Label","Phone 2 - Value","E-mail 1 - Label","E-mail 1 - Value","E-mail 2 - Label","E-mail 2 - Value","Website 1 - Value","Address 1 - Formatted","Notes","Labels"];
-  const q=v=>`"${String(v||"").replace(/"/g,'""')}"`;
-  const rows=list.map(c=>[c.firstName,c.lastName,c.company,c.department,c.title,c.mobile?"Mobile":"",c.mobile,c.phone?"Work":"",c.phone,c.email?"Work":"",c.email,c.email2?"Other":"",c.email2,c.website,c.address,c.notes,"AmCard ::: * myContacts"].map(q).join(","));
-  const blob=new Blob(["﻿"+[H.map(q).join(","),...rows].join("\r\n")],{type:"text/csv"});
-  const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=`amcard-google-${new Date().toISOString().slice(0,10)}.csv`;
-  document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+    await loadCards(); // fresh photo links
+    const zip=new JSZip(), slug=s=>fold(s).replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40)||"card";
+    zip.file("cards.csv", csvText(state.cards));
+    zip.file("cards.json", JSON.stringify(state.cards.map(({imageUrl,...c})=>c),null,2));
+    const withImg=state.cards.filter(c=>c.imageUrl); let n=0;
+    for (const c of withImg){
+      st.textContent=`Adding card photos ${++n} of ${withImg.length}…`;
+      try { const r=await fetch(c.imageUrl); if (r.ok) zip.file(`photos/${slug(fullName(c))}-${c.id.slice(0,8)}.jpg`, await r.blob()); } catch(e){}
+    }
+    st.textContent="Packing the backup…";
+    saveBlob(await zip.generateAsync({type:"blob"}), `AmCard-backup-${today()}.zip`);
+    st.textContent=`Backup ready: ${state.cards.length} cards, ${withImg.length} photos.`;
+  } catch(e){ if (e.message!=="locked"){ st.textContent="Backup failed: "+e.message; st.classList.add("err"); } }
 };
 
 /* ---------- start ---------- */
