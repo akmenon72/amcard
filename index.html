@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261201171048">
+<meta name="amcard-build" content="20261201171718">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -31,6 +31,7 @@ html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.5}
 [hidden]{display:none!important}
 img{max-width:100%}
+a{color:var(--accent)}
 .gutter{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
 .wrap{max-width:760px;margin:0 auto}
 h1,h2{font-family:var(--display);text-wrap:balance;margin:0}
@@ -175,6 +176,7 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
           <button class="ghost" id="selectBtn">Select</button>
           <button class="ghost" id="menuBtn" aria-haspopup="true" aria-expanded="false" aria-label="More">•••</button>
           <div class="menu-list" id="menuList" hidden>
+            <button id="driveBtn">Google Drive backup</button>
             <button id="backupBtn">Download backup (.zip)</button>
             <button id="csvBtn">Download spreadsheet (.csv)</button>
             <button id="tidyAllBtn">Straighten all card photos</button>
@@ -235,6 +237,39 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
         <div class="row"><button class="ghost" id="discardAll">Discard all</button><button class="primary" id="saveAll">Save all</button></div>
       </div>
       <div id="queue" style="display:grid;gap:12px"></div>
+    </div>
+  </div></div>
+</section>
+
+<!-- Google Drive backup sheet -->
+<section class="sheet" id="driveSheet" hidden aria-labelledby="driveH">
+  <div class="sheet-head gutter"><div class="wrap">
+    <h2 id="driveH">Google Drive backup</h2>
+    <button class="ghost" id="driveClose">Close</button>
+  </div></div>
+  <div class="sheet-body gutter"><div class="wrap">
+    <div class="panel" id="driveStatusBox">
+      <strong id="driveState">Checking…</strong>
+      <span class="sub" id="driveDetail"></span>
+      <div class="row" id="driveConnectedActions" hidden>
+        <a class="btn" id="driveFolder" target="_blank" rel="noopener" hidden>Open AmCard folder</a>
+        <button class="primary" id="driveSyncNow">Back up everything now</button>
+        <button class="ghost danger" id="driveDisconnect">Disconnect</button>
+      </div>
+    </div>
+    <div class="panel" id="driveSetup" hidden>
+      <p class="sub" style="margin:0">Once set up, AmCard copies your cards to an <b>AmCard</b> folder in your Google Drive every time you save, edit or delete a card: a Google Sheet with all cards, and a Photos folder. Do this once, on your laptop.</p>
+      <ol style="margin:0;padding-left:20px;display:grid;gap:10px">
+        <li><button id="driveCopy">Copy the backup script</button></li>
+        <li>Open <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> (signed in to your Google account). A new project opens. Name it <b>AmCard backup</b>.</li>
+        <li>Delete everything in the editor, paste the script, and click <b>Save</b> (the disk icon).</li>
+        <li>Click <b>Deploy → New deployment</b>. Click the gear next to <i>Select type</i> and choose <b>Web app</b>. Set <b>Execute as: Me</b> and <b>Who has access: Anyone</b>. Click <b>Deploy</b>.</li>
+        <li>Click <b>Authorize access</b> and choose your account. If Google says the app isn't verified, click <b>Advanced → Go to AmCard backup</b>, then <b>Allow</b>.</li>
+        <li>Copy the <b>Web app URL</b> (it ends with <code>/exec</code>) and paste it here:
+          <input type="text" id="driveUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" style="margin-top:8px">
+        </li>
+      </ol>
+      <div class="row"><button class="primary" id="driveConnect">Connect and back up now</button><span class="status" id="driveMsg" role="status"></span></div>
     </div>
   </div></div>
 </section>
@@ -439,7 +474,7 @@ $("sort").value=state.sort;
 $("sort").addEventListener("change",e=>{ state.sort=e.target.value; store.set("amcard.sort",state.sort); renderList(); });
 
 /* ---------- card detail ---------- */
-function closeSheets(){ ["detailSheet","scanSheet"].forEach(id=>$(id).hidden=true); document.body.style.overflow=""; state.open=null; state.editing=false; }
+function closeSheets(){ ["detailSheet","scanSheet","driveSheet"].forEach(id=>$(id).hidden=true); document.body.style.overflow=""; state.open=null; state.editing=false; }
 function openDetail(id){ state.open=id; state.editing=false; $("detailSheet").hidden=false; document.body.style.overflow="hidden"; $("detailSheet").scrollTop=0; renderDetail(); }
 $("detailBack").onclick=()=>{ $("detailSheet").hidden=true; document.body.style.overflow=""; state.open=null; state.editing=false; };
 $("detailEdit").onclick=()=>{ state.editing=!state.editing; renderDetail(); };
@@ -954,6 +989,46 @@ $("backupBtn").onclick=async()=>{
     saveBlob(await zip.generateAsync({type:"blob"}), `AmCard-backup-${today()}.zip`);
     st.textContent=`Backup ready: ${state.cards.length} cards, ${withImg.length} photos.`;
   } catch(e){ if (e.message!=="locked"){ st.textContent="Backup failed: "+e.message; st.classList.add("err"); } }
+};
+
+/* ---------- Google Drive backup ---------- */
+function when(iso){ try { return new Date(iso).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}); } catch(e){ return iso; } }
+async function refreshDrive(){
+  try {
+    const d=await api("/drive");
+    $("driveSetup").hidden=d.connected; $("driveConnectedActions").hidden=!d.connected;
+    const st=d.status;
+    if (!d.connected){ $("driveState").textContent="Not set up yet"; $("driveDetail").textContent="Follow the steps below once, on your laptop."; }
+    else if (!st){ $("driveState").textContent="Connected: first backup running…"; $("driveDetail").textContent="This takes a few seconds per 15 card photos."; }
+    else if (st.ok){ $("driveState").textContent="Backed up ✓"; $("driveDetail").textContent=`Last backup ${when(st.at)}: ${st.cards} card${st.cards===1?"":"s"}. New cards are copied automatically when you save them.`; }
+    else { $("driveState").textContent="Last backup failed"; $("driveDetail").textContent=`${when(st.at)}: ${st.error}`; }
+    if (st?.folder){ $("driveFolder").href=st.folder; $("driveFolder").hidden=false; } else $("driveFolder").hidden=true;
+    return d;
+  } catch(e){ if (e.message!=="locked"){ $("driveState").textContent="Couldn't check the backup"; $("driveDetail").textContent=e.message; } }
+}
+let drivePoll=null;
+function pollDrive(times=8){ clearInterval(drivePoll); let n=0; drivePoll=setInterval(async()=>{ const d=await refreshDrive(); if (++n>=times || $("driveSheet").hidden || (d?.status)) clearInterval(drivePoll); },4000); }
+$("driveBtn").onclick=()=>{ $("driveSheet").hidden=false; document.body.style.overflow="hidden"; refreshDrive(); };
+$("driveClose").onclick=()=>{ $("driveSheet").hidden=true; document.body.style.overflow=""; clearInterval(drivePoll); };
+$("driveCopy").onclick=async()=>{
+  try { const code=await (await fetch("drive-backup.gs",{cache:"no-store"})).text(); await navigator.clipboard.writeText(code); toast("Script copied. Paste it in Apps Script."); }
+  catch(e){ toast("Couldn't copy. Open akmenon72.github.io/amcard/drive-backup.gs and copy it from there."); }
+};
+$("driveConnect").onclick=async()=>{
+  const m=$("driveMsg"); m.classList.remove("err"); m.textContent="Connecting…"; $("driveConnect").disabled=true;
+  try { await api("/drive/connect",{method:"POST",body:JSON.stringify({url:$("driveUrl").value.trim()})}); m.textContent=""; $("driveUrl").value=""; await refreshDrive(); pollDrive(); toast("Connected. First backup running."); }
+  catch(e){ if (e.message!=="locked"){ m.textContent=e.message; m.classList.add("err"); } }
+  finally { $("driveConnect").disabled=false; }
+};
+$("driveSyncNow").onclick=async()=>{
+  try { await api("/drive/sync",{method:"POST"}); $("driveState").textContent="Backing up…"; toast("Backup started"); setTimeout(()=>{ refreshDrive(); pollDrive(); },5000); }
+  catch(e){ if (e.message!=="locked") toast("Couldn't start: "+e.message); }
+};
+$("driveDisconnect").onclick=async()=>{
+  const b=$("driveDisconnect");
+  if (b.dataset.armed!=="1"){ b.dataset.armed="1"; b.textContent="Tap again to disconnect"; setTimeout(()=>{ b.dataset.armed=""; b.textContent="Disconnect"; },3000); return; }
+  try { await api("/drive/disconnect",{method:"POST"}); b.dataset.armed=""; b.textContent="Disconnect"; await refreshDrive(); toast("Disconnected. Your Drive folder stays as it is."); }
+  catch(e){ if (e.message!=="locked") toast("Couldn't disconnect: "+e.message); }
 };
 
 /* ---------- updates ---------- */
