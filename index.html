@@ -434,6 +434,35 @@ $("tidyAllBtn").onclick=async()=>{
   try { const n=await tidyPhotos(state.cards, st); st.textContent=n?`Straightened ${n} photo${n>1?"s":""}.`:"No card photos to straighten."; }
   catch(e){ if (e.message!=="locked"){ st.textContent="Couldn't straighten: "+e.message; st.classList.add("err"); } }
 };
+/* ---------- share a card (photo + details) via the phone's share sheet ---------- */
+// The photo is fetched as soon as the card opens: iOS only opens the share sheet straight from a tap,
+// so there's no time to download it after the tap.
+const shareCache=new Map();
+function shareText(c){
+  return [fullName(c), [c.title,c.company].filter(Boolean).join(", "),
+    c.mobile&&("Mobile: "+c.mobile), c.phone&&("Phone: "+c.phone), c.email&&("Email: "+c.email), c.email2&&("Email: "+c.email2),
+    c.website&&("Web: "+c.website), c.address&&c.address].filter(Boolean).join("\n");
+}
+function prepareShare(c){
+  if (!c.imageUrl || shareCache.has(c.id)) return;
+  const slug=fold(fullName(c)).replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||"card";
+  shareCache.set(c.id, fetch(c.imageUrl).then(r=>r.ok?r.blob():null).then(b=>b?new File([b],`${slug}.jpg`,{type:"image/jpeg"}):null).catch(()=>null));
+}
+async function shareCard(c){
+  const text=shareText(c);
+  const file = c.imageUrl ? await Promise.race([shareCache.get(c.id)||null, new Promise(r=>setTimeout(()=>r(null),1500))]) : null;
+  const withPhoto = file && navigator.canShare && navigator.canShare({files:[file]});
+  try {
+    if (withPhoto) await navigator.share({files:[file], text});
+    else if (navigator.share) await navigator.share({title:fullName(c), text});
+    else { await navigator.clipboard.writeText(text); toast("Sharing isn't available here. Details copied instead."); }
+  } catch(e){
+    if (e.name==="AbortError") return;
+    // Some apps refuse a photo together with text: fall back to the photo alone.
+    try { if (withPhoto) { await navigator.share({files:[file]}); return; } } catch(e2){ if (e2.name==="AbortError") return; }
+    toast("Couldn't open sharing. Try again.");
+  }
+}
 function renderDetail(){
   const c=state.cards.find(x=>x.id===state.open); const body=$("detailBody"); body.replaceChildren();
   if (!c){ $("detailSheet").hidden=true; state.open=null; return; }
@@ -441,9 +470,13 @@ function renderDetail(){
   if (c.imageUrl){
     const im=document.createElement("img"); im.className="cardimg"; im.src=c.imageUrl; im.alt="Photo of the card"; body.append(im);
     if (!state.editing){
-      const t=document.createElement("button"); t.className="ghost"; t.style.justifySelf="start"; t.textContent="Straighten photo";
+      const t=document.createElement("button"); t.className="ghost"; t.textContent="Straighten photo";
       t.onclick=async()=>{ t.disabled=true; t.textContent="Straightening…"; try { await tidyPhotos([c]); toast("Photo straightened"); } catch(e){ if (e.message!=="locked") toast("Couldn't straighten: "+e.message); t.disabled=false; t.textContent="Straighten photo"; } };
-      body.append(t);
+      const sh=document.createElement("button"); sh.className="primary"; sh.textContent="Share card";
+      sh.onclick=()=>shareCard(c);
+      const row=document.createElement("div"); row.className="row"; row.style.justifyContent="space-between"; row.append(sh,t);
+      body.append(row);
+      prepareShare(c);
     }
   }
   else { const n=document.createElement("div"); n.className="noimg"; n.textContent="No photo for this card (saved before AmCard kept card photos)."; body.append(n); }
