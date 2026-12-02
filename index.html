@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261202112732">
+<meta name="amcard-build" content="20261202113335">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -115,6 +115,11 @@ mark{background:var(--accent-soft);color:inherit;border-radius:2px}
 .backs{border-left:4px solid var(--accent)}
 .backs ol{margin:0;padding-left:20px;color:var(--muted);display:grid;gap:4px}
 .group{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px}
+.memo{display:grid;gap:8px;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:12px;padding:10px 14px}
+.memo-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.memo-head .label{font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700}
+.memo-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.memo-text.empty{color:var(--muted);font-size:.9rem}
 .fab{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:6;border-radius:99px;padding:14px 20px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.2)}
 
 /* sheets */
@@ -334,8 +339,9 @@ const FIELDS = [
   ["firstName","First name"],["lastName","Last name"],["title","Position"],["company","Company"],
   ["department","Department"],["mobile","Mobile","tel"],["phone","Office phone","tel"],["email","Email","email"],
   ["email2","Other email","email"],["website","Website","url"],["city","City"],["country","Country"],
-  ["address","Address","",1],["notes","Notes","",1]
+  ["address","Address","",1],["notes","Notes on the card","",1],["memo","My notes","",1]
 ];
+const CARD_FIELDS = FIELDS.filter(([k])=>k!=="memo"); // what's printed on the card (sent to Claude); "memo" is the owner's own
 const state = { groups: [], photos: [], pending: [], cards: [], q: "", sort: "new", open: null, editing: false, selecting: false, selected: new Set(), shown: [], myCardId: "" };
 const store = { get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }, set(k,v){ try { v==null?localStorage.removeItem(k):localStorage.setItem(k,v); } catch(e){} } };
 let pass = store.get("amcard.pass") || "";
@@ -546,6 +552,33 @@ $("tidyAllBtn").onclick=async()=>{
   try { const n=await tidyPhotos(state.cards, st); st.textContent=n?`Straightened ${n} photo${n>1?"s":""}.`:"No card photos to straighten."; }
   catch(e){ if (e.message!=="locked"){ st.textContent="Couldn't straighten: "+e.message; st.classList.add("err"); } }
 };
+/* ---------- My notes: the owner's own notes about a contact ---------- */
+function memoBox(c){
+  const box=document.createElement("section"); box.className="memo"; box.setAttribute("aria-label","My notes");
+  const head=document.createElement("div"); head.className="memo-head";
+  const lab=document.createElement("span"); lab.className="label"; lab.textContent="My notes";
+  const btn=document.createElement("button"); btn.className="ghost"; btn.textContent = c.memo ? "Edit notes" : "Add a note";
+  head.append(lab,btn); box.append(head);
+  const view=document.createElement("div"); view.className="memo-text"+(c.memo?"":" empty");
+  view.textContent = c.memo || "Where you met, what you talked about, what to follow up.";
+  box.append(view);
+  btn.onclick=()=>{
+    view.remove(); btn.hidden=true;
+    const ta=document.createElement("textarea"); ta.id="memo-"+c.id; ta.rows=5; ta.value=c.memo||""; ta.setAttribute("aria-label","My notes");
+    ta.placeholder="Where you met, what you talked about, what to follow up.";
+    const acts=document.createElement("div"); acts.className="row"; acts.style.justifyContent="space-between";
+    const date=document.createElement("button"); date.className="ghost"; date.textContent="Add today's date";
+    date.onclick=()=>{ const d=new Date().toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}); ta.value=(ta.value.trim()?ta.value.replace(/\s*$/,"\n\n"):"")+d+": "; ta.focus(); ta.setSelectionRange(ta.value.length,ta.value.length); };
+    const right=document.createElement("div"); right.className="row";
+    const cancel=document.createElement("button"); cancel.className="ghost"; cancel.textContent="Cancel"; cancel.onclick=()=>renderDetail();
+    const save=document.createElement("button"); save.className="primary"; save.textContent="Save notes";
+    save.onclick=async()=>{ save.disabled=true; try { await saveCards([{...c, memo:ta.value.trim()}]); toast("Notes saved"); } catch(e){ save.disabled=false; } };
+    right.append(cancel,save); acts.append(date,right);
+    box.append(ta,acts); ta.focus();
+  };
+  return box;
+}
+
 /* ---------- add or replace the back of a saved card ---------- */
 $("detailBackFile").addEventListener("change", async e=>{
   const f=e.target.files[0]; e.target.value=""; if (!f) return;
@@ -558,14 +591,14 @@ $("detailBackFile").addEventListener("change", async e=>{
     const front=draw(fimg,0,0,fimg.naturalWidth,fimg.naturalHeight,1000);
     const img=await loadImage(url);
     const back=draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
-    const fields=Object.fromEntries(FIELDS.map(([k])=>[k,clean(c[k])]));
+    const fields=Object.fromEntries(CARD_FIELDS.map(([k])=>[k,clean(c[k])]));
     const { cards: res } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"backs",images:[{media_type:"image/jpeg",data:b64(front)},{media_type:"image/jpeg",data:b64(back)}],fronts:[fields]})});
     const r=res[0]||{};
     if (r.relation==="same_front"){ toast("That photo shows the front again. Turn the card over and try once more."); return; }
     if (r.relation==="no_card"){ toast("No card found in that photo. Try again."); return; }
     const photo=cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), r.corners, ()=>back);
     const upd={...c, imageBack:b64(photo,.82)};
-    if (r.relation==="back") for (const [k] of FIELDS) if (typeof r[k]==="string") upd[k]=clean(r[k]);
+    if (r.relation==="back") for (const [k] of CARD_FIELDS) if (typeof r[k]==="string") upd[k]=clean(r[k]);
     await saveCards([upd]);
     toast(r.relation==="back" ? "Back added. New details from it are on the card." : "Back photo added.");
   } catch(err){ if (err.message!=="locked") toast("Couldn't add the back: "+err.message); }
@@ -672,13 +705,14 @@ function renderDetail(){
   const h=document.createElement("h2"); h.id="dName"; h.textContent=fullName(c);
   const t=document.createElement("div"); t.className="t"; t.textContent=[c.title,c.department,c.company].filter(Boolean).join(" · ");
   who.append(h); if (t.textContent) who.append(t); body.append(who);
+  body.append(memoBox(c));
   const facts=document.createElement("div"); facts.className="facts";
   for (const [f,label,kind] of FIELDS){
-    if (["firstName","lastName","title","department","city","country","notes"].includes(f) || !c[f]) continue;
+    if (["firstName","lastName","title","department","city","country","notes","memo"].includes(f) || !c[f]) continue;
     facts.append(factRow(label, c[f], kind));
   }
   if (place(c)) facts.append(factRow("City", place(c), ""));
-  if (c.notes) facts.append(factRow("Notes", c.notes, ""));
+  if (c.notes) facts.append(factRow("Notes on the card", c.notes, ""));
   if (facts.children.length) body.append(facts);
   const meta=document.createElement("p"); meta.className="sub"; meta.style.fontSize=".82rem";
   meta.textContent = "Scanned "+String(c.createdAt||"").slice(0,10);
@@ -824,7 +858,7 @@ $("backFile").addEventListener("change", async e=>{
       st.textContent=`Reading backs ${s0+1}–${s0+part.length} of ${pairs.length}…`;
       const crops=part.map(([,j])=>{ const bx=cropBox(img,backs[j].box,.035); return bx ? draw(img,...bx,1568) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1568); });
       const images=part.flatMap(([i],k)=>[{media_type:"image/jpeg",data:fronts[i].frontRead},{media_type:"image/jpeg",data:b64(crops[k])}]);
-      const frontFields=part.map(([i])=>Object.fromEntries(FIELDS.map(([k])=>[k,clean(fronts[i][k])])));
+      const frontFields=part.map(([i])=>Object.fromEntries(CARD_FIELDS.map(([k])=>[k,clean(fronts[i][k])])));
       const { cards: res } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"backs",images,fronts:frontFields})});
       res.forEach((r,k)=>{
         const card=fronts[part[k][0]];
@@ -833,7 +867,7 @@ $("backFile").addEventListener("change", async e=>{
           const src = bx ? draw(img,...bx,2000) : draw(img,0,0,img.naturalWidth,img.naturalHeight,2000);
           const photo=cardPhoto(src, r.corners, ()=>crops[k]);
           card.imageBack=b64(photo,.82); card.backUrl=photo.toDataURL("image/jpeg",.7);
-          for (const [fk] of FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
+          for (const [fk] of CARD_FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
           if (r.confidence==="low") card.confidence="low";
           added++;
         } else if (r.relation==="blank_back") blank++;
@@ -1130,7 +1164,7 @@ async function saveCards(list){
 }
 
 /* ---------- backup ---------- */
-const CSV_COLS = [["firstName","First name"],["lastName","Last name"],["title","Position"],["company","Company"],["department","Department"],["mobile","Mobile"],["phone","Office phone"],["email","Email"],["email2","Other email"],["website","Website"],["address","Address"],["city","City"],["country","Country"],["notes","Notes"],["createdAt","Scanned"]];
+const CSV_COLS = [["firstName","First name"],["lastName","Last name"],["title","Position"],["company","Company"],["department","Department"],["mobile","Mobile"],["phone","Office phone"],["email","Email"],["email2","Other email"],["website","Website"],["address","Address"],["city","City"],["country","Country"],["notes","Notes on the card"],["memo","My notes"],["createdAt","Scanned"]];
 function csvText(cards){
   const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
   return "﻿"+[CSV_COLS.map(c=>q(c[1])).join(","), ...cards.map(c=>CSV_COLS.map(([k])=>q(k==="createdAt"?String(c[k]||"").slice(0,10):c[k])).join(","))].join("\r\n");
