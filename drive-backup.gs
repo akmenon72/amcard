@@ -8,7 +8,7 @@
  *   AmCard/
  *     AmCard cards        (Google Sheet: one row per card, with a link to its photo)
  *     amcard-cards.json   (complete data, for restoring)
- *     Photos/             (one photo per card)
+ *     Photos/             (front photo of each card, and back photo where scanned)
  *
  * Only AmCard can write here: the first request AmCard sends sets a secret, and every later
  * request must carry the same secret. To reconnect AmCard later, run resetSecret() once.
@@ -36,18 +36,24 @@ function doPost(e) {
   // Photos: replace the photo of each card sent, and remove photos of deleted cards.
   let saved = 0;
   (body.photos || []).forEach(p => {
-    removePhotos_(photos, p.id);
-    photos.createFile(Utilities.newBlob(Utilities.base64Decode(p.data), 'image/jpeg', `${p.name}-${p.id.slice(0, 8)}.jpg`));
+    const side = p.side === 'back' ? 'back' : 'front';
+    removePhotos_(photos, p.id, side);
+    photos.createFile(Utilities.newBlob(Utilities.base64Decode(p.data), 'image/jpeg', `${p.name}-${p.id.slice(0, 8)}${side === 'back' ? '-back' : ''}.jpg`));
     saved++;
   });
-  (body.deleteIds || []).forEach(id => removePhotos_(photos, id));
+  (body.deleteIds || []).forEach(id => { removePhotos_(photos, id, 'front'); removePhotos_(photos, id, 'back'); });
+  // A card whose back photo was removed in AmCard loses it here too.
+  (body.cards || []).forEach(c => { if (c.hasBack === false) removePhotos_(photos, c.id, 'back'); });
 
   // Cards: rewrite the sheet and the data file from the full list.
   if (Array.isArray(body.cards)) {
-    const links = {};
+    const links = {}, backs = {};
     const it = photos.getFiles();
-    while (it.hasNext()) { const f = it.next(); const m = f.getName().match(/-([0-9a-f]{8})\.jpg$/); if (m) links[m[1]] = f.getUrl(); }
-    writeSheet_(folder, body.cards, links);
+    while (it.hasNext()) {
+      const f = it.next(), m = f.getName().match(/-([0-9a-f]{8})(-back)?\.jpg$/);
+      if (m) (m[2] ? backs : links)[m[1]] = f.getUrl();
+    }
+    writeSheet_(folder, body.cards, links, backs);
     const json = JSON.stringify(body.cards, null, 2);
     const existing = folder.getFilesByName('amcard-cards.json');
     if (existing.hasNext()) existing.next().setContent(json); else folder.createFile('amcard-cards.json', json, 'application/json');
@@ -55,7 +61,7 @@ function doPost(e) {
   return out_({ ok: true, photos: saved, cards: Array.isArray(body.cards) ? body.cards.length : null, folder: folder.getUrl() });
 }
 
-function writeSheet_(folder, cards, links) {
+function writeSheet_(folder, cards, links, backs) {
   const props = PropertiesService.getScriptProperties();
   let ss = null;
   const id = props.getProperty('SHEET_ID');
@@ -67,11 +73,11 @@ function writeSheet_(folder, cards, links) {
   }
   const sh = ss.getSheets()[0];
   sh.setName('Cards');
-  const head = COLUMNS.map(c => c[0]).concat('Photo');
+  const head = COLUMNS.map(c => c[0]).concat('Photo', 'Back photo');
   const rows = cards
     .slice()
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-    .map(c => COLUMNS.map(col => String(col[1](c) || '')).concat(links[String(c.id).slice(0, 8)] || ''));
+    .map(c => { const k = String(c.id).slice(0, 8); return COLUMNS.map(col => String(col[1](c) || '')).concat(links[k] || '', backs[k] || ''); });
   sh.clearContents();
   sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, head.length).setNumberFormat('@').setValues(rows);
@@ -82,9 +88,10 @@ function folder_(parent, name) {
   const it = parent.getFoldersByName(name);
   return it.hasNext() ? it.next() : parent.createFolder(name);
 }
-function removePhotos_(photos, id) {
-  const it = photos.searchFiles(`title contains '${String(id).slice(0, 8)}' and trashed = false`);
-  while (it.hasNext()) it.next().setTrashed(true);
+function removePhotos_(photos, id, side) {
+  const k = String(id).slice(0, 8), ending = side === 'back' ? `-${k}-back.jpg` : `-${k}.jpg`;
+  const it = photos.searchFiles(`title contains '${k}' and trashed = false`);
+  while (it.hasNext()) { const f = it.next(); if (f.getName().endsWith(ending)) f.setTrashed(true); }
 }
 function out_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261201171718">
+<meta name="amcard-build" content="20261202112732">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -106,6 +106,15 @@ mark{background:var(--accent-soft);color:inherit;border-radius:2px}
 .qrsheet .qt{color:#555}
 .qrsheet .qh{color:#555;font-size:.9rem}
 .qrsheet button{background:#111;color:#fff;border-color:#111;border-radius:99px;padding:10px 22px}
+.sides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.sides figure{margin:0;display:grid;gap:4px}
+.sides figcaption{font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
+.sides .cardimg{cursor:zoom-in}
+.edit .pair{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
+.edit .pair .crop{max-width:calc(50% - 4px)}
+.backs{border-left:4px solid var(--accent)}
+.backs ol{margin:0;padding-left:20px;color:var(--muted);display:grid;gap:4px}
+.group{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px}
 .fab{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:6;border-radius:99px;padding:14px 20px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.2)}
 
 /* sheets */
@@ -231,6 +240,18 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
         <span class="status" id="scanStatus" role="status"></span>
       </div>
     </div>
+    <div class="panel backs" id="backsPanel" hidden>
+      <strong>Backs of the cards (optional)</strong>
+      <ol>
+        <li>Turn over the cards that have something on the back. Keep each card in the same place.</li>
+        <li>Leave cards with a blank back as they are, or take them away.</li>
+        <li>Tap <b>Add backs</b> and photograph the table again, from about the same spot.</li>
+      </ol>
+      <p class="sub" style="margin:0;font-size:.85rem">No backs? Skip this and tap <b>Save all</b>.</p>
+      <div id="groups" style="display:grid;gap:10px"></div>
+      <input type="file" id="backFile" accept="image/*" hidden>
+      <span class="status" id="backStatus" role="status"></span>
+    </div>
     <div id="review" hidden style="display:grid;gap:12px">
       <div class="row" style="justify-content:space-between">
         <strong id="reviewTitle">Check before saving</strong>
@@ -240,6 +261,8 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
     </div>
   </div></div>
 </section>
+
+<input type="file" id="detailBackFile" accept="image/*" hidden>
 
 <!-- Google Drive backup sheet -->
 <section class="sheet" id="driveSheet" hidden aria-labelledby="driveH">
@@ -313,7 +336,7 @@ const FIELDS = [
   ["email2","Other email","email"],["website","Website","url"],["city","City"],["country","Country"],
   ["address","Address","",1],["notes","Notes","",1]
 ];
-const state = { photos: [], pending: [], cards: [], q: "", sort: "new", open: null, editing: false, selecting: false, selected: new Set(), shown: [], myCardId: "" };
+const state = { groups: [], photos: [], pending: [], cards: [], q: "", sort: "new", open: null, editing: false, selecting: false, selected: new Set(), shown: [], myCardId: "" };
 const store = { get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }, set(k,v){ try { v==null?localStorage.removeItem(k):localStorage.setItem(k,v); } catch(e){} } };
 let pass = store.get("amcard.pass") || "";
 state.sort = store.get("amcard.sort") || "new";
@@ -523,6 +546,32 @@ $("tidyAllBtn").onclick=async()=>{
   try { const n=await tidyPhotos(state.cards, st); st.textContent=n?`Straightened ${n} photo${n>1?"s":""}.`:"No card photos to straighten."; }
   catch(e){ if (e.message!=="locked"){ st.textContent="Couldn't straighten: "+e.message; st.classList.add("err"); } }
 };
+/* ---------- add or replace the back of a saved card ---------- */
+$("detailBackFile").addEventListener("change", async e=>{
+  const f=e.target.files[0]; e.target.value=""; if (!f) return;
+  const c=state.cards.find(x=>x.id===state.backFor); if (!c) return;
+  const url=URL.createObjectURL(f);
+  toast("Reading the back…");
+  try {
+    const r0=await fetch(c.imageUrl); const fu=URL.createObjectURL(await r0.blob());
+    const fimg=await loadImage(fu); URL.revokeObjectURL(fu);
+    const front=draw(fimg,0,0,fimg.naturalWidth,fimg.naturalHeight,1000);
+    const img=await loadImage(url);
+    const back=draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
+    const fields=Object.fromEntries(FIELDS.map(([k])=>[k,clean(c[k])]));
+    const { cards: res } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"backs",images:[{media_type:"image/jpeg",data:b64(front)},{media_type:"image/jpeg",data:b64(back)}],fronts:[fields]})});
+    const r=res[0]||{};
+    if (r.relation==="same_front"){ toast("That photo shows the front again. Turn the card over and try once more."); return; }
+    if (r.relation==="no_card"){ toast("No card found in that photo. Try again."); return; }
+    const photo=cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), r.corners, ()=>back);
+    const upd={...c, imageBack:b64(photo,.82)};
+    if (r.relation==="back") for (const [k] of FIELDS) if (typeof r[k]==="string") upd[k]=clean(r[k]);
+    await saveCards([upd]);
+    toast(r.relation==="back" ? "Back added. New details from it are on the card." : "Back photo added.");
+  } catch(err){ if (err.message!=="locked") toast("Couldn't add the back: "+err.message); }
+  finally { URL.revokeObjectURL(url); }
+});
+
 /* ---------- full-screen photo ---------- */
 // The card is shown the right way up for however the phone is held, as large as fits;
 // turning the phone re-fits it (resize/orientationchange below).
@@ -564,20 +613,22 @@ function shareText(c){
 function prepareShare(c){
   if (!c.imageUrl || shareCache.has(c.id)) return;
   const slug=fold(fullName(c)).replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||"card";
-  shareCache.set(c.id, fetch(c.imageUrl).then(r=>r.ok?r.blob():null).then(b=>b?new File([b],`${slug}.jpg`,{type:"image/jpeg"}):null).catch(()=>null));
+  const get=(u,name)=>fetch(u).then(r=>r.ok?r.blob():null).then(b=>b?new File([b],name,{type:"image/jpeg"}):null).catch(()=>null);
+  shareCache.set(c.id, Promise.all([get(c.imageUrl,`${slug}.jpg`), c.imageBackUrl?get(c.imageBackUrl,`${slug}-back.jpg`):null]).then(fs=>fs.filter(Boolean)));
 }
 async function shareCard(c){
   const text=shareText(c);
-  const file = c.imageUrl ? await Promise.race([shareCache.get(c.id)||null, new Promise(r=>setTimeout(()=>r(null),1500))]) : null;
-  const withPhoto = file && navigator.canShare && navigator.canShare({files:[file]});
+  const files = c.imageUrl ? (await Promise.race([shareCache.get(c.id)||null, new Promise(r=>setTimeout(()=>r(null),1500))]))||[] : [];
+  const file = files[0];
+  const withPhoto = files.length && navigator.canShare && navigator.canShare({files});
   try {
-    if (withPhoto) await navigator.share({files:[file], text});
+    if (withPhoto) await navigator.share({files, text});
     else if (navigator.share) await navigator.share({title:fullName(c), text});
     else { await navigator.clipboard.writeText(text); toast("Sharing isn't available here. Details copied instead."); }
   } catch(e){
     if (e.name==="AbortError") return;
     // Some apps refuse a photo together with text: fall back to the photo alone.
-    try { if (withPhoto) { await navigator.share({files:[file]}); return; } } catch(e2){ if (e2.name==="AbortError") return; }
+    try { if (withPhoto) { await navigator.share({files}); return; } } catch(e2){ if (e2.name==="AbortError") return; }
     toast("Couldn't open sharing. Try again.");
   }
 }
@@ -586,10 +637,14 @@ function renderDetail(){
   if (!c){ $("detailSheet").hidden=true; state.open=null; return; }
   $("detailEdit").textContent = state.editing ? "Cancel" : "Edit";
   if (c.imageUrl){
-    const im=document.createElement("img"); im.className="cardimg"; im.src=c.imageUrl; im.alt="Photo of the card, tap to view full screen";
-    im.tabIndex=0; im.setAttribute("role","button");
-    im.onclick=()=>openViewer(c.imageUrl); im.onkeydown=e=>{ if (e.key==="Enter"||e.key===" "){ e.preventDefault(); openViewer(c.imageUrl); } };
-    body.append(im);
+    const pic=(url,alt)=>{ const im=document.createElement("img"); im.className="cardimg"; im.src=url; im.alt=alt+", tap to view full screen";
+      im.tabIndex=0; im.setAttribute("role","button");
+      im.onclick=()=>openViewer(url); im.onkeydown=e=>{ if (e.key==="Enter"||e.key===" "){ e.preventDefault(); openViewer(url); } }; return im; };
+    if (c.imageBackUrl){
+      const sides=document.createElement("div"); sides.className="sides";
+      for (const [u,cap] of [[c.imageUrl,"Front"],[c.imageBackUrl,"Back"]]){ const fig=document.createElement("figure"); const fc=document.createElement("figcaption"); fc.textContent=cap; fig.append(pic(u,cap+" of the card"),fc); sides.append(fig); }
+      body.append(sides);
+    } else body.append(pic(c.imageUrl,"Photo of the card"));
     if (!state.editing){
       const t=document.createElement("button"); t.className="ghost"; t.textContent="Straighten photo";
       t.onclick=async()=>{ t.disabled=true; t.textContent="Straightening…"; try { await tidyPhotos([c]); toast("Photo straightened"); } catch(e){ if (e.message!=="locked") toast("Couldn't straighten: "+e.message); t.disabled=false; t.textContent="Straighten photo"; } };
@@ -597,8 +652,17 @@ function renderDetail(){
       sh.onclick=()=>shareCard(c);
       const qb=document.createElement("button"); qb.textContent="QR code"; qb.onclick=()=>showQR(c);
       const left=document.createElement("div"); left.className="row"; left.append(sh,qb);
-      const row=document.createElement("div"); row.className="row"; row.style.justifyContent="space-between"; row.append(left,t);
+      const bk=document.createElement("button"); bk.className="ghost"; bk.textContent = c.imageBackUrl ? "Replace back" : "Add back";
+      bk.onclick=()=>{ state.backFor=c.id; $("detailBackFile").click(); };
+      const right=document.createElement("div"); right.className="row"; right.style.gap="2px"; right.append(bk,t);
+      const row=document.createElement("div"); row.className="row"; row.style.justifyContent="space-between"; row.append(left,right);
       body.append(row);
+      if (c.imageBackUrl){
+        const rm=document.createElement("button"); rm.className="ghost"; rm.style.justifySelf="start"; rm.textContent="Remove back photo";
+        rm.onclick=async()=>{ if (rm.dataset.armed!=="1"){ rm.dataset.armed="1"; rm.textContent="Tap again to remove the back"; setTimeout(()=>{ rm.dataset.armed=""; rm.textContent="Remove back photo"; },3000); return; }
+          try { await saveCards([{...c, removeBack:true}]); toast("Back photo removed"); } catch(e){} };
+        body.append(rm);
+      }
       prepareShare(c);
     }
   }
@@ -665,7 +729,15 @@ document.addEventListener("keydown",e=>{ if (e.key==="Escape" && !$("qrSheet").h
 function editForm(card, { onSave, onDiscard, onDelete }){
   const el=document.createElement("article"); el.className="edit"+(card.confidence==="low"&&card.isNew?" low":"");
   if (card.isNew){
-    if (card.cropUrl){ const im=document.createElement("img"); im.className="crop"; im.src=card.cropUrl; im.alt="The card as photographed"; el.append(im); }
+    const pair=document.createElement("div"); pair.className="pair";
+    if (card.cropUrl){ const im=document.createElement("img"); im.className="crop"; im.src=card.cropUrl; im.alt="Front of the card"; pair.append(im); }
+    if (card.backUrl){ const im=document.createElement("img"); im.className="crop"; im.src=card.backUrl; im.alt="Back of the card"; pair.append(im); }
+    el.append(pair);
+    if (card.backUrl){
+      const rb=document.createElement("button"); rb.className="ghost"; rb.style.justifySelf="start"; rb.textContent="Remove back";
+      rb.onclick=()=>{ delete card.backUrl; delete card.imageBack; renderQueue(); };
+      el.append(rb);
+    }
     const pill=document.createElement("span"); pill.className="pill"+(card.confidence==="low"?" warn":"");
     pill.textContent = card.confidence==="low" ? "Check carefully" : "Read clearly"; el.append(pill);
   }
@@ -701,8 +773,82 @@ async function deleteCard(c){
 $("scanOpen").onclick=()=>{ $("scanSheet").hidden=false; document.body.style.overflow="hidden"; };
 $("scanClose").onclick=()=>{
   if (state.pending.length && $("scanClose").dataset.armed!=="1"){ $("scanClose").dataset.armed="1"; $("scanClose").textContent="Close without saving?"; setTimeout(()=>{$("scanClose").dataset.armed="";$("scanClose").textContent="Close";},3000); return; }
-  state.pending=[]; renderQueue(); $("scanSheet").hidden=true; document.body.style.overflow="";
+  state.pending=[]; state.groups=[]; renderQueue(); $("scanSheet").hidden=true; document.body.style.overflow="";
 };
+
+/* ---------- backs: match a photo of the turned-over cards to the fronts by position ---------- */
+// Pair fronts and backs by where they lie. The second photo may be taken from a slightly different spot,
+// so positions are compared after removing the overall shift (and, with the same number of cards, the scale).
+function matchPositions(F, B){
+  if (!F.length || !B.length) return [];
+  const mean=P=>[P.reduce((a,p)=>a+p[0],0)/P.length, P.reduce((a,p)=>a+p[1],0)/P.length];
+  const spread=(P,m)=>Math.sqrt(P.reduce((a,p)=>a+(p[0]-m[0])**2+(p[1]-m[1])**2,0)/P.length)||1;
+  const tries=[];
+  tries.push({f:p=>p, b:p=>p});                                     // as photographed
+  const near=F.map(f=>{ let best=null,d=1e9; B.forEach(b=>{ const x=Math.hypot(f[0]-b[0],f[1]-b[1]); if (x<d){d=x;best=b;} }); return [best[0]-f[0],best[1]-f[1]]; });
+  const med=k=>near.map(v=>v[k]).sort((a,b)=>a-b)[Math.floor(near.length/2)];
+  const off=[med(0),med(1)]; tries.push({f:p=>[p[0]+off[0],p[1]+off[1]], b:p=>p}); // shifted
+  if (F.length===B.length && F.length>1){                          // shifted and zoomed
+    const mf=mean(F), mb=mean(B), sf=spread(F,mf), sb=spread(B,mb);
+    tries.push({f:p=>[(p[0]-mf[0])/sf,(p[1]-mf[1])/sf], b:p=>[(p[0]-mb[0])/sb,(p[1]-mb[1])/sb], scale:1/sf});
+  }
+  let best=null;
+  for (const t of tries){
+    const pairs=[]; F.forEach((f,i)=>B.forEach((b,j)=>{ const a=t.f(f), c=t.b(b); pairs.push([Math.hypot(a[0]-c[0],a[1]-c[1])*(t.scale?1/t.scale:1),i,j]); }));
+    pairs.sort((a,b)=>a[0]-b[0]);
+    const usedF=new Set(), usedB=new Set(), out=[]; let cost=0;
+    for (const [d,i,j] of pairs){ if (usedF.has(i)||usedB.has(j)||d>.18) continue; usedF.add(i); usedB.add(j); out.push([i,j]); cost+=d; }
+    const score=out.length*10-cost;
+    if (!best||score>best.score) best={score,out};
+  }
+  return best.out;
+}
+$("backFile").addEventListener("change", async e=>{
+  const f=e.target.files[0]; e.target.value=""; if (!f) return;
+  const g=state.groups.find(x=>x.id===state.backGroup); if (!g) return;
+  const st=$("backStatus"); st.classList.remove("err");
+  const url=URL.createObjectURL(f);
+  try {
+    const fronts=state.pending.filter(c=>c.groupId===g.id);
+    st.textContent="Finding the cards in the second photo…";
+    const img=await loadImage(url);
+    const full=draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
+    const { cards: found } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"locate",images:[{media_type:"image/jpeg",data:b64(full)}]})});
+    const backs=found.map(c=>{ const b=(c.box||[]).map(Number); return { box:c.box, center: b.length===4&&b.every(Number.isFinite)?[(b[0]+b[2])/2,(b[1]+b[3])/2]:[.5,.5] }; });
+    // One card each side: they belong together whatever the position.
+    const pairs = fronts.length===1 && backs.length===1 ? [[0,0]] : matchPositions(fronts.map(c=>c.center), backs.map(b=>b.center));
+    if (!pairs.length){ st.textContent="Couldn't match any card. Keep the cards where they were and photograph from about the same spot."; st.classList.add("err"); return; }
+    let added=0, blank=0, unturned=0;
+    for (let s0=0;s0<pairs.length;s0+=5){
+      const part=pairs.slice(s0,s0+5);
+      st.textContent=`Reading backs ${s0+1}–${s0+part.length} of ${pairs.length}…`;
+      const crops=part.map(([,j])=>{ const bx=cropBox(img,backs[j].box,.035); return bx ? draw(img,...bx,1568) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1568); });
+      const images=part.flatMap(([i],k)=>[{media_type:"image/jpeg",data:fronts[i].frontRead},{media_type:"image/jpeg",data:b64(crops[k])}]);
+      const frontFields=part.map(([i])=>Object.fromEntries(FIELDS.map(([k])=>[k,clean(fronts[i][k])])));
+      const { cards: res } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"backs",images,fronts:frontFields})});
+      res.forEach((r,k)=>{
+        const card=fronts[part[k][0]];
+        if (r.relation==="back"){
+          const bx=cropBox(img,backs[part[k][1]].box,.035);
+          const src = bx ? draw(img,...bx,2000) : draw(img,0,0,img.naturalWidth,img.naturalHeight,2000);
+          const photo=cardPhoto(src, r.corners, ()=>crops[k]);
+          card.imageBack=b64(photo,.82); card.backUrl=photo.toDataURL("image/jpeg",.7);
+          for (const [fk] of FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
+          if (r.confidence==="low") card.confidence="low";
+          added++;
+        } else if (r.relation==="blank_back") blank++;
+        else unturned++;
+      });
+    }
+    g.backsDone=true; renderQueue();
+    const parts=[`Added ${added} back${added===1?"":"s"}`];
+    if (blank) parts.push(`${blank} blank back${blank===1?"":"s"} skipped`);
+    if (unturned) parts.push(`${unturned} card${unturned===1?"":"s"} not turned over`);
+    const missing=fronts.length-pairs.length; if (missing>0) parts.push(`${missing} card${missing===1?"":"s"} not found in the second photo`);
+    st.textContent=parts.join(", ")+". Check the cards below, then tap Save all.";
+  } catch(err){ if (err.message!=="locked"){ st.textContent=err.message; st.classList.add("err"); } }
+  finally { URL.revokeObjectURL(url); }
+});
 function addFiles(list){
   for (const f of list){ if (!f.type.startsWith("image/") && !/\.(heic|heif|jpe?g|png|webp)$/i.test(f.name)) continue;
     state.photos.push({ id: uid(), url: URL.createObjectURL(f) }); }
@@ -896,6 +1042,7 @@ $("readBtn").onclick = async () => {
   try {
     for (let i=0;i<photos.length;i++){
       const p=photos[i], tag = photos.length>1 ? ` (photo ${i+1} of ${photos.length})` : "";
+      const group={ id:uid(), n: state.groups.length+1, backsDone:false };
       st.textContent = "Finding cards"+tag+"… this can take up to a minute.";
       const img = await loadImage(p.url);
       const full = draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
@@ -925,8 +1072,14 @@ $("readBtn").onclick = async () => {
           ? cardPhoto(draw(img,...bxRead,2000), c.cropCorners, plain)
           : cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), c.corners, plain);
         card.image = b64(keep,.82); card.cropUrl = keep.toDataURL("image/jpeg",.7);
+        // For matching a back later: where the card lay in the photo, and a close-up of its front.
+        card.groupId=group.id;
+        const b=(c.box||[]).map(Number);
+        card.center = b.length===4 && b.every(Number.isFinite) ? [(b[0]+b[2])/2,(b[1]+b[3])/2] : [.5,.5];
+        card.frontRead = b64(draw(keep,0,0,keep.width,keep.height,1000),.85);
         state.pending.push(card); found++;
       });
+      if (state.pending.some(c=>c.groupId===group.id)) state.groups.push(group);
       URL.revokeObjectURL(p.url); state.photos=state.photos.filter(q=>q!==p); renderThumbs(); renderQueue();
     }
     st.textContent = found ? `Found ${found} card${found>1?"s":""}. Check them, then tap Save all.` : "No business cards found in that photo.";
@@ -934,7 +1087,22 @@ $("readBtn").onclick = async () => {
     if (e.message!=="locked"){ st.textContent=e.message; st.classList.add("err"); }
   } finally { renderThumbs(); }
 };
+function renderGroups(){
+  const live=state.groups.filter(g=>state.pending.some(c=>c.groupId===g.id));
+  state.groups=live;
+  $("backsPanel").hidden=!live.length;
+  const box=$("groups"); box.replaceChildren();
+  for (const g of live){
+    const n=state.pending.filter(c=>c.groupId===g.id).length, nb=state.pending.filter(c=>c.groupId===g.id&&c.backUrl).length;
+    const row=document.createElement("div"); row.className="group";
+    const t=document.createElement("span"); t.textContent=`${live.length>1?`Photo ${g.n}: `:""}${n} card${n===1?"":"s"}${nb?` · ${nb} with back`:""}`;
+    const b=document.createElement("button"); b.className=nb?"":"primary"; b.textContent = nb ? "Retake backs" : "Add backs";
+    b.onclick=()=>{ state.backGroup=g.id; $("backFile").click(); };
+    row.append(t,b); box.append(row);
+  }
+}
 function renderQueue(){
+  renderGroups();
   const q=$("queue"); q.replaceChildren(); $("review").hidden=!state.pending.length;
   $("reviewTitle").textContent = `${state.pending.length} card${state.pending.length===1?"":"s"} to check`;
   for (const card of state.pending){
@@ -944,14 +1112,14 @@ function renderQueue(){
     }));
   }
 }
-$("discardAll").onclick=()=>{ state.pending=[]; renderQueue(); };
+$("discardAll").onclick=()=>{ state.pending=[]; state.groups=[]; renderQueue(); };
 $("saveAll").onclick=async()=>{ $("saveAll").disabled=true; try { await saveCards([...state.pending]); } finally { $("saveAll").disabled=false; } };
 
 async function saveCards(list){
   if (!list.length) return;
   try {
     for (let i=0;i<list.length;i+=5){
-      const part=list.slice(i,i+5).map(c=>{ const r={id:c.id,confidence:c.confidence||"high"}; for (const [f] of FIELDS) r[f]=clean(c[f]); if (c.image) r.image=c.image; return r; });
+      const part=list.slice(i,i+5).map(c=>{ const r={id:c.id,confidence:c.confidence||"high"}; for (const [f] of FIELDS) r[f]=clean(c[f]); if (c.image) r.image=c.image; if (c.imageBack) r.imageBack=c.imageBack; if (c.removeBack) r.removeBack=true; return r; });
       await api("/cards",{method:"PUT",body:JSON.stringify({cards:part})});
       const ids=new Set(part.map(p=>p.id)); state.pending=state.pending.filter(c=>!ids.has(c.id));
     }
@@ -979,11 +1147,13 @@ $("backupBtn").onclick=async()=>{
     await loadCards(); // fresh photo links
     const zip=new JSZip(), slug=s=>fold(s).replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40)||"card";
     zip.file("cards.csv", csvText(state.cards));
-    zip.file("cards.json", JSON.stringify(state.cards.map(({imageUrl,...c})=>c),null,2));
+    zip.file("cards.json", JSON.stringify(state.cards.map(({imageUrl,imageBackUrl,...c})=>c),null,2));
     const withImg=state.cards.filter(c=>c.imageUrl); let n=0;
     for (const c of withImg){
       st.textContent=`Adding card photos ${++n} of ${withImg.length}…`;
-      try { const r=await fetch(c.imageUrl); if (r.ok) zip.file(`photos/${slug(fullName(c))}-${c.id.slice(0,8)}.jpg`, await r.blob()); } catch(e){}
+      const base=`photos/${slug(fullName(c))}-${c.id.slice(0,8)}`;
+      try { const r=await fetch(c.imageUrl); if (r.ok) zip.file(`${base}.jpg`, await r.blob()); } catch(e){}
+      if (c.imageBackUrl) try { const r=await fetch(c.imageBackUrl); if (r.ok) zip.file(`${base}-back.jpg`, await r.blob()); } catch(e){}
     }
     st.textContent="Packing the backup…";
     saveBlob(await zip.generateAsync({type:"blob"}), `AmCard-backup-${today()}.zip`);
