@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261202113335">
+<meta name="amcard-build" content="20261204081706">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -106,6 +106,10 @@ mark{background:var(--accent-soft);color:inherit;border-radius:2px}
 .qrsheet .qt{color:#555}
 .qrsheet .qh{color:#555;font-size:.9rem}
 .qrsheet button{background:#111;color:#fff;border-color:#111;border-radius:99px;padding:10px 22px}
+.qrsheet .qrphoto{display:grid;gap:6px;justify-items:center}
+.qrsheet .qrswitch{display:flex;align-items:center;gap:8px;font-weight:600;color:#222;cursor:pointer}
+.qrsheet .qrswitch input{width:20px;height:20px;accent-color:#1f5f5b}
+.qrsheet .qrlink{background:none;color:#666;border:0;padding:4px;font-size:.85rem;text-decoration:underline}
 .sides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .sides figure{margin:0;display:grid;gap:4px}
 .sides figcaption{font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
@@ -322,6 +326,10 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
   <div class="inner">
     <canvas id="qrCanvas" aria-label="QR code with this contact"></canvas>
     <div><div class="qn" id="qrName"></div><div class="qt" id="qrTitle"></div></div>
+    <div class="qrphoto" id="qrPhotoRow" hidden>
+      <label class="qrswitch"><input type="checkbox" id="qrPhoto"> Include card photo link</label>
+      <button type="button" class="qrlink" id="qrPhotoOff" hidden>Turn the photo link off for everyone</button>
+    </div>
     <button id="qrClose" type="button">Close</button>
   </div>
 </div>
@@ -401,7 +409,7 @@ document.addEventListener("click",()=>{ $("menuList").hidden=true; $("menuBtn").
 $("lockBtn").onclick=()=>lock();
 
 /* ---------- list & search ---------- */
-async function loadCards(){ const { cards, myCardId } = await api("/cards"); state.cards=cards; state.myCardId=myCardId||""; renderList(); if (state.open) renderDetail(); }
+async function loadCards(){ const { cards, myCardId, photoLink } = await api("/cards"); state.cards=cards; state.myCardId=myCardId||""; state.photoLink=photoLink||""; renderList(); if (state.open) renderDetail(); }
 function haystack(c){ return fold(FIELDS.map(([f])=>c[f]||"").join(" ")+" "+(c.mobile||"").replace(/\D/g,"")+" "+(c.phone||"").replace(/\D/g,"")); }
 function matches(c, words){ if (!words.length) return true; const h=haystack(c); return words.every(w=>h.includes(w)); }
 const SORTS = {
@@ -732,7 +740,8 @@ function renderDetail(){
 
 /* ---------- QR code: the card as a vCard that phone cameras offer to add to Contacts ---------- */
 const vEsc = v => String(v||"").replace(/\\/g,"\\\\").replace(/\n/g,"\\n").replace(/([,;])/g,"\\$1");
-function vcardText(c){
+const API_ROOT = API; // the card photo link lives on the AmCard server
+function vcardText(c, photo){
   const L=["BEGIN:VCARD","VERSION:3.0", `N:${vEsc(c.lastName)};${vEsc(c.firstName)};;;`, `FN:${vEsc(fullName(c))}`];
   if (c.company||c.department) L.push(`ORG:${vEsc(c.company)}${c.department?";"+vEsc(c.department):""}`);
   if (c.title) L.push(`TITLE:${vEsc(c.title)}`);
@@ -742,13 +751,28 @@ function vcardText(c){
   if (c.email2) L.push(`EMAIL:${c.email2}`);
   if (c.website) L.push(`URL:${/^https?:/i.test(c.website)?c.website:"https://"+c.website}`);
   if (c.address||c.city||c.country) L.push(`ADR;TYPE=WORK:;;${vEsc(c.address)};${c.address?"":vEsc(c.city)};;;${c.address?"":vEsc(c.country)}`);
+  // Card photo link: a labelled web address in the contact ("Card photo"), opened only if they tap it.
+  if (photo){
+    L.push(`item1.URL:${API_ROOT}/p/${photo}`, "item1.X-ABLabel:Card photo");
+    if (c.imageBackUrl) L.push(`item2.URL:${API_ROOT}/p/${photo}/back`, "item2.X-ABLabel:Card photo (back)");
+  }
   L.push("END:VCARD");
   return L.join("\r\n");
 }
+function wantPhotoLink(){ try { return localStorage.getItem("amcard.qrPhoto")!=="off"; } catch(e){ return true; } }
+let qrCard=null;
 function showQR(c){
   if (typeof qrcode!=="function"){ toast("The QR code tool didn't load. Close and reopen AmCard."); return; }
+  qrCard=c;
+  // The photo link is offered for your own pinned card only.
+  const mine = c.id===state.myCardId && !!c.imageUrl;
+  $("qrPhotoRow").hidden=!mine;
+  const include = mine && wantPhotoLink() && !!state.photoLink;
+  $("qrPhoto").checked = mine && wantPhotoLink();
+  $("qrPhotoOff").hidden = !(mine && state.photoLink);
+  if (mine && wantPhotoLink() && !state.photoLink){ setPhotoLink("on"); } // first time: make the link, then redraw
   qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
-  const qr=qrcode(0,"M"); qr.addData(vcardText(c),"Byte"); qr.make();
+  const qr=qrcode(0,"M"); qr.addData(vcardText(c, include ? state.photoLink : ""),"Byte"); qr.make();
   const n=qr.getModuleCount(), quiet=4, px=Math.max(4,Math.floor(900/(n+quiet*2)));
   const cv=$("qrCanvas"), size=(n+quiet*2)*px; cv.width=size; cv.height=size;
   const x=cv.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,size,size); x.fillStyle="#000";
@@ -756,6 +780,24 @@ function showQR(c){
   $("qrName").textContent=fullName(c); $("qrTitle").textContent=[c.title,c.company].filter(Boolean).join(" · ");
   $("qrSheet").hidden=false;
 }
+async function setPhotoLink(action){
+  try {
+    const { token } = await api("/photo-link",{method:"POST",body:JSON.stringify({action})});
+    state.photoLink=token||"";
+    if (!$("qrSheet").hidden && qrCard) showQR(qrCard);
+  } catch(e){ if (e.message!=="locked") toast("Couldn't change the photo link: "+e.message); }
+}
+$("qrPhoto").addEventListener("change",e=>{
+  try { localStorage.setItem("amcard.qrPhoto", e.target.checked?"on":"off"); } catch(err){}
+  if (e.target.checked && !state.photoLink) setPhotoLink("on"); else if (qrCard) showQR(qrCard);
+});
+$("qrPhotoOff").onclick=async()=>{
+  const b=$("qrPhotoOff");
+  if (b.dataset.armed!=="1"){ b.dataset.armed="1"; b.textContent="Tap again: links you already shared stop working"; setTimeout(()=>{ b.dataset.armed=""; b.textContent="Turn the photo link off for everyone"; },4000); return; }
+  b.dataset.armed=""; b.textContent="Turn the photo link off for everyone";
+  try { localStorage.setItem("amcard.qrPhoto","off"); } catch(err){}
+  await setPhotoLink("off"); toast("Photo link turned off");
+};
 $("qrClose").onclick=()=>{ $("qrSheet").hidden=true; };
 document.addEventListener("keydown",e=>{ if (e.key==="Escape" && !$("qrSheet").hidden) $("qrSheet").hidden=true; });
 
