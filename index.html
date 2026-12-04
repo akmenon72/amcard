@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261204081706">
+<meta name="amcard-build" content="20261204215455">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -124,6 +124,17 @@ mark{background:var(--accent-soft);color:inherit;border-radius:2px}
 .memo-head .label{font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700}
 .memo-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .memo-text.empty{color:var(--muted);font-size:.9rem}
+.batches{display:grid;gap:8px}
+.batch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--bg)}
+.batch b{min-width:64px}
+.batch img{width:64px;height:44px;object-fit:cover;border-radius:4px;border:1px solid var(--line)}
+.batch .nob{font-size:.8rem;color:var(--muted)}
+.batch .err{color:var(--bad);font-size:.82rem;flex-basis:100%}
+.batch button{margin-left:auto}
+.capstep{display:grid;gap:10px}
+.capstep h3{margin:0;font-family:var(--display);font-size:1.1rem}
+.capstep .big{padding:16px;font-size:1.05rem}
+.capstep .row button{flex:1 1 auto}
 .fab{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:6;border-radius:99px;padding:14px 20px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.2)}
 
 /* sheets */
@@ -237,26 +248,16 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
     <button class="ghost" id="scanClose">Close</button>
   </div></div>
   <div class="sheet-body gutter"><div class="wrap">
-    <div class="panel">
-      <label class="drop" id="drop">
-        <input type="file" id="file" accept="image/*" multiple>
-        <strong>Take or choose photos</strong>
-        <span>Lay up to 10 cards flat, with a little space between them, on a plain table. Several photos are fine.</span>
-      </label>
-      <div class="thumbs" id="thumbs"></div>
-      <div class="row">
-        <button class="primary" id="readBtn" disabled>Read cards</button>
-        <span class="status" id="scanStatus" role="status"></span>
-      </div>
+    <div class="panel" id="capture">
+      <div id="batchList" class="batches"></div>
+      <div id="capStep" class="capstep"></div>
+      <input type="file" id="capFront" accept="image/*" hidden>
+      <input type="file" id="capBack" accept="image/*" hidden>
+      <span class="status" id="scanStatus" role="status"></span>
     </div>
     <div class="panel backs" id="backsPanel" hidden>
-      <strong>Backs of the cards (optional)</strong>
-      <ol>
-        <li>Turn over the cards that have something on the back. Keep each card in the same place.</li>
-        <li>Leave cards with a blank back as they are, or take them away.</li>
-        <li>Tap <b>Add backs</b> and photograph the table again, from about the same spot.</li>
-      </ol>
-      <p class="sub" style="margin:0;font-size:.85rem">No backs? Skip this and tap <b>Save all</b>.</p>
+      <strong>Backs</strong>
+      <p class="sub" style="margin:0;font-size:.85rem">If a back ended up on the wrong card, or you skipped the backs of a batch: lay that batch out again face down in the same places and photograph it.</p>
       <div id="groups" style="display:grid;gap:10px"></div>
       <input type="file" id="backFile" accept="image/*" hidden>
       <span class="status" id="backStatus" role="status"></span>
@@ -846,10 +847,12 @@ async function deleteCard(c){
 }
 
 /* ---------- scanning ---------- */
-$("scanOpen").onclick=()=>{ $("scanSheet").hidden=false; document.body.style.overflow="hidden"; };
+$("scanOpen").onclick=()=>{ $("scanSheet").hidden=false; document.body.style.overflow="hidden"; renderCapture(); };
 $("scanClose").onclick=()=>{
-  if (state.pending.length && $("scanClose").dataset.armed!=="1"){ $("scanClose").dataset.armed="1"; $("scanClose").textContent="Close without saving?"; setTimeout(()=>{$("scanClose").dataset.armed="";$("scanClose").textContent="Close";},3000); return; }
-  state.pending=[]; state.groups=[]; renderQueue(); $("scanSheet").hidden=true; document.body.style.overflow="";
+  if (cap.busy) { toast("Still reading your cards. Wait until it's done."); return; }
+  if ((state.pending.length || cap.batches.length) && $("scanClose").dataset.armed!=="1"){ $("scanClose").dataset.armed="1"; $("scanClose").textContent="Close without saving?"; setTimeout(()=>{$("scanClose").dataset.armed="";$("scanClose").textContent="Close";},3000); return; }
+  state.pending=[]; state.groups=[]; cap.batches.forEach(bt=>[bt.front,bt.back].forEach(u=>u&&URL.revokeObjectURL(u))); cap.batches=[]; cap.step="front";
+  renderQueue(); renderCapture(); $("scanSheet").hidden=true; document.body.style.overflow="";
 };
 
 /* ---------- backs: match a photo of the turned-over cards to the fronts by position ---------- */
@@ -879,71 +882,59 @@ function matchPositions(F, B){
   }
   return best.out;
 }
+// Read the photo of a batch's turned-over cards and attach each back to its front by position.
+async function readBackPhoto(url, group, st, tag=""){
+  const fronts=state.pending.filter(c=>c.groupId===group.id);
+  if (!fronts.length) return { added:0, blank:0, unturned:0, missing:0 };
+  st.textContent=`${tag}Finding the cards in the backs photo…`;
+  const img=await loadImage(url);
+  const full=draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
+  const { cards: found } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"locate",images:[{media_type:"image/jpeg",data:b64(full)}]})});
+  const backs=found.map(c=>{ const b=(c.box||[]).map(Number); return { box:c.box, center: b.length===4&&b.every(Number.isFinite)?[(b[0]+b[2])/2,(b[1]+b[3])/2]:[.5,.5] }; });
+  // One card each side: they belong together whatever the position.
+  const pairs = fronts.length===1 && backs.length===1 ? [[0,0]] : matchPositions(fronts.map(c=>c.center), backs.map(b=>b.center));
+  let added=0, blank=0, unturned=0;
+  for (let s0=0;s0<pairs.length;s0+=5){
+    const part=pairs.slice(s0,s0+5);
+    st.textContent=`${tag}Reading backs ${s0+1}–${s0+part.length} of ${pairs.length}…`;
+    const crops=part.map(([,j])=>{ const bx=cropBox(img,backs[j].box,.035); return bx ? draw(img,...bx,1568) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1568); });
+    const images=part.flatMap(([i],k)=>[{media_type:"image/jpeg",data:fronts[i].frontRead},{media_type:"image/jpeg",data:b64(crops[k])}]);
+    const frontFields=part.map(([i])=>Object.fromEntries(CARD_FIELDS.map(([k])=>[k,clean(fronts[i][k])])));
+    const { cards: res } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"backs",images,fronts:frontFields})});
+    res.forEach((r,k)=>{
+      const card=fronts[part[k][0]];
+      if (r.relation==="back"){
+        const bx=cropBox(img,backs[part[k][1]].box,.035);
+        const src = bx ? draw(img,...bx,2000) : draw(img,0,0,img.naturalWidth,img.naturalHeight,2000);
+        const photo=cardPhoto(src, r.corners, ()=>crops[k]);
+        card.imageBack=b64(photo,.82); card.backUrl=photo.toDataURL("image/jpeg",.7);
+        for (const [fk] of CARD_FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
+        if (r.confidence==="low") card.confidence="low";
+        added++;
+      } else if (r.relation==="blank_back") blank++;
+      else unturned++;
+    });
+  }
+  group.backsDone=true;
+  return { added, blank, unturned, missing: Math.max(0, fronts.length-pairs.length) };
+}
+function backsSummary(r){
+  const parts=[`${r.added} back${r.added===1?"":"s"} added`];
+  if (r.blank) parts.push(`${r.blank} blank back${r.blank===1?"":"s"} skipped`);
+  if (r.unturned) parts.push(`${r.unturned} not turned over`);
+  if (r.missing) parts.push(`${r.missing} not found in the backs photo`);
+  return parts.join(", ");
+}
+// Fix the backs of one batch after reading ("Retake backs").
 $("backFile").addEventListener("change", async e=>{
   const f=e.target.files[0]; e.target.value=""; if (!f) return;
   const g=state.groups.find(x=>x.id===state.backGroup); if (!g) return;
   const st=$("backStatus"); st.classList.remove("err");
   const url=URL.createObjectURL(f);
-  try {
-    const fronts=state.pending.filter(c=>c.groupId===g.id);
-    st.textContent="Finding the cards in the second photo…";
-    const img=await loadImage(url);
-    const full=draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
-    const { cards: found } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"locate",images:[{media_type:"image/jpeg",data:b64(full)}]})});
-    const backs=found.map(c=>{ const b=(c.box||[]).map(Number); return { box:c.box, center: b.length===4&&b.every(Number.isFinite)?[(b[0]+b[2])/2,(b[1]+b[3])/2]:[.5,.5] }; });
-    // One card each side: they belong together whatever the position.
-    const pairs = fronts.length===1 && backs.length===1 ? [[0,0]] : matchPositions(fronts.map(c=>c.center), backs.map(b=>b.center));
-    if (!pairs.length){ st.textContent="Couldn't match any card. Keep the cards where they were and photograph from about the same spot."; st.classList.add("err"); return; }
-    let added=0, blank=0, unturned=0;
-    for (let s0=0;s0<pairs.length;s0+=5){
-      const part=pairs.slice(s0,s0+5);
-      st.textContent=`Reading backs ${s0+1}–${s0+part.length} of ${pairs.length}…`;
-      const crops=part.map(([,j])=>{ const bx=cropBox(img,backs[j].box,.035); return bx ? draw(img,...bx,1568) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1568); });
-      const images=part.flatMap(([i],k)=>[{media_type:"image/jpeg",data:fronts[i].frontRead},{media_type:"image/jpeg",data:b64(crops[k])}]);
-      const frontFields=part.map(([i])=>Object.fromEntries(CARD_FIELDS.map(([k])=>[k,clean(fronts[i][k])])));
-      const { cards: res } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"backs",images,fronts:frontFields})});
-      res.forEach((r,k)=>{
-        const card=fronts[part[k][0]];
-        if (r.relation==="back"){
-          const bx=cropBox(img,backs[part[k][1]].box,.035);
-          const src = bx ? draw(img,...bx,2000) : draw(img,0,0,img.naturalWidth,img.naturalHeight,2000);
-          const photo=cardPhoto(src, r.corners, ()=>crops[k]);
-          card.imageBack=b64(photo,.82); card.backUrl=photo.toDataURL("image/jpeg",.7);
-          for (const [fk] of CARD_FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
-          if (r.confidence==="low") card.confidence="low";
-          added++;
-        } else if (r.relation==="blank_back") blank++;
-        else unturned++;
-      });
-    }
-    g.backsDone=true; renderQueue();
-    const parts=[`Added ${added} back${added===1?"":"s"}`];
-    if (blank) parts.push(`${blank} blank back${blank===1?"":"s"} skipped`);
-    if (unturned) parts.push(`${unturned} card${unturned===1?"":"s"} not turned over`);
-    const missing=fronts.length-pairs.length; if (missing>0) parts.push(`${missing} card${missing===1?"":"s"} not found in the second photo`);
-    st.textContent=parts.join(", ")+". Check the cards below, then tap Save all.";
-  } catch(err){ if (err.message!=="locked"){ st.textContent=err.message; st.classList.add("err"); } }
+  try { const r=await readBackPhoto(url, g, st); renderQueue(); st.textContent=backsSummary(r)+". Check the cards below, then tap Save all."; }
+  catch(err){ if (err.message!=="locked"){ st.textContent=err.message; st.classList.add("err"); } }
   finally { URL.revokeObjectURL(url); }
 });
-function addFiles(list){
-  for (const f of list){ if (!f.type.startsWith("image/") && !/\.(heic|heif|jpe?g|png|webp)$/i.test(f.name)) continue;
-    state.photos.push({ id: uid(), url: URL.createObjectURL(f) }); }
-  renderThumbs();
-}
-function renderThumbs(){
-  const box=$("thumbs"); box.replaceChildren();
-  for (const p of state.photos){
-    const fig=document.createElement("figure"), img=document.createElement("img"), x=document.createElement("button");
-    img.src=p.url; img.alt="Photo to read"; x.textContent="×"; x.setAttribute("aria-label","Remove photo");
-    x.onclick=()=>{ URL.revokeObjectURL(p.url); state.photos=state.photos.filter(q=>q!==p); renderThumbs(); };
-    fig.append(img,x); box.append(fig);
-  }
-  $("readBtn").disabled = !state.photos.length;
-}
-$("file").addEventListener("change", e => { addFiles(e.target.files); e.target.value=""; });
-const drop=$("drop");
-["dragenter","dragover"].forEach(ev=>drop.addEventListener(ev,e=>e.preventDefault()));
-drop.addEventListener("drop", e => { e.preventDefault(); addFiles(e.dataTransfer.files); });
 
 function loadImage(url){ return new Promise((res,rej)=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=()=>rej(new Error("This photo format can't be opened here. Try a JPEG.")); i.src=url; }); }
 function draw(img, sx, sy, sw, sh, maxSide){
@@ -1111,58 +1102,132 @@ function cardPhoto(src, corners, fallback){
   return enhance(fallback());
 }
 
-$("readBtn").onclick = async () => {
-  if (!state.photos.length) return;
-  const st=$("scanStatus"); st.classList.remove("err"); $("readBtn").disabled=true;
-  const photos=[...state.photos]; let found=0;
-  try {
-    for (let i=0;i<photos.length;i++){
-      const p=photos[i], tag = photos.length>1 ? ` (photo ${i+1} of ${photos.length})` : "";
-      const group={ id:uid(), n: state.groups.length+1, backsDone:false };
-      st.textContent = "Finding cards"+tag+"… this can take up to a minute.";
-      const img = await loadImage(p.url);
-      const full = draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
-      const { cards } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"locate",images:[{media_type:"image/jpeg",data:b64(full)}]})});
-      const boxes = cards.map(c=>cropBox(img,c.box,.035));
-      // Several cards in one photo: read each again from its own close-up so small print stays legible.
-      if (cards.length>1 && boxes.every(Boolean)){
-        for (let s=0;s<cards.length;s+=5){
-          const part=boxes.slice(s,s+5).map(bx=>({media_type:"image/jpeg",data:b64(draw(img,...bx,1568))}));
-          st.textContent = `Reading cards ${s+1}–${s+part.length} of ${cards.length}${tag}…`;
-          const { cards: read } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"read",images:part})});
-          read.forEach((r,k)=>{
-            const { corners, ...fields } = r;
-            if (FIELDS.some(([f])=>clean(fields[f]))) cards[s+k]={...cards[s+k],...fields};
-            cards[s+k].cropCorners = corners; // fractions of this card's crop, not of the whole photo
-          });
-        }
-      }
-      cards.forEach((c,k)=>{
-        const card={ id:uid(), isNew:true, confidence: c.confidence==="low"?"low":"high" };
-        for (const [f] of FIELDS) card[f]=clean(c[f]);
-        if (!FIELDS.some(([f])=>card[f])) return;
-        // The saved photo is the card straightened and evened out; corners from the close-up read are the most precise.
-        const bx = cropBox(img,c.box,.015), bxRead = cropBox(img,c.box,.035);
-        const plain = () => bx ? draw(img,...bx,1200) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1200);
-        const keep = quadOk(c.cropCorners) && bxRead
-          ? cardPhoto(draw(img,...bxRead,2000), c.cropCorners, plain)
-          : cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), c.corners, plain);
-        card.image = b64(keep,.82); card.cropUrl = keep.toDataURL("image/jpeg",.7);
-        // For matching a back later: where the card lay in the photo, and a close-up of its front.
-        card.groupId=group.id;
-        const b=(c.box||[]).map(Number);
-        card.center = b.length===4 && b.every(Number.isFinite) ? [(b[0]+b[2])/2,(b[1]+b[3])/2] : [.5,.5];
-        card.frontRead = b64(draw(keep,0,0,keep.width,keep.height,1000),.85);
-        state.pending.push(card); found++;
+// Read one photo of fronts: find every card, read each from its own close-up, keep a straightened photo.
+async function readFrontPhoto(url, group, st, tag=""){
+  st.textContent = `${tag}Finding cards… this can take up to a minute.`;
+  const img = await loadImage(url);
+  const full = draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
+  const { cards } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"locate",images:[{media_type:"image/jpeg",data:b64(full)}]})});
+  const boxes = cards.map(c=>cropBox(img,c.box,.035));
+  // Several cards in one photo: read each again from its own close-up so small print stays legible.
+  if (cards.length>1 && boxes.every(Boolean)){
+    for (let s=0;s<cards.length;s+=5){
+      const part=boxes.slice(s,s+5).map(bx=>({media_type:"image/jpeg",data:b64(draw(img,...bx,1568))}));
+      st.textContent = `${tag}Reading cards ${s+1}–${s+part.length} of ${cards.length}…`;
+      const { cards: read } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"read",images:part})});
+      read.forEach((r,k)=>{
+        const { corners, ...fields } = r;
+        if (FIELDS.some(([f])=>clean(fields[f]))) cards[s+k]={...cards[s+k],...fields};
+        cards[s+k].cropCorners = corners; // fractions of this card's crop, not of the whole photo
       });
-      if (state.pending.some(c=>c.groupId===group.id)) state.groups.push(group);
-      URL.revokeObjectURL(p.url); state.photos=state.photos.filter(q=>q!==p); renderThumbs(); renderQueue();
     }
-    st.textContent = found ? `Found ${found} card${found>1?"s":""}. Check them, then tap Save all.` : "No business cards found in that photo.";
-  } catch(e){
-    if (e.message!=="locked"){ st.textContent=e.message; st.classList.add("err"); }
-  } finally { renderThumbs(); }
-};
+  }
+  let found=0;
+  cards.forEach((c)=>{
+    const card={ id:uid(), isNew:true, confidence: c.confidence==="low"?"low":"high" };
+    for (const [f] of FIELDS) card[f]=clean(c[f]);
+    if (!FIELDS.some(([f])=>card[f])) return;
+    // The saved photo is the card straightened and evened out; corners from the close-up read are the most precise.
+    const bx = cropBox(img,c.box,.015), bxRead = cropBox(img,c.box,.035);
+    const plain = () => bx ? draw(img,...bx,1200) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1200);
+    const keep = quadOk(c.cropCorners) && bxRead
+      ? cardPhoto(draw(img,...bxRead,2000), c.cropCorners, plain)
+      : cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), c.corners, plain);
+    card.image = b64(keep,.82); card.cropUrl = keep.toDataURL("image/jpeg",.7);
+    // For matching the back: where the card lay in the photo, and a close-up of its front.
+    card.groupId=group.id;
+    const b=(c.box||[]).map(Number);
+    card.center = b.length===4 && b.every(Number.isFinite) ? [(b[0]+b[2])/2,(b[1]+b[3])/2] : [.5,.5];
+    card.frontRead = b64(draw(keep,0,0,keep.width,keep.height,1000),.85);
+    state.pending.push(card); found++;
+  });
+  if (found && !state.groups.includes(group)) state.groups.push(group);
+  return found;
+}
+
+/* ---------- capture in batches: fronts, backs, "another batch?", then read everything ---------- */
+const cap = { batches: [], step: "front", busy: false };
+function capButton(text, cls, onclick){ const b=document.createElement("button"); b.textContent=text; if (cls) b.className=cls; b.onclick=onclick; return b; }
+function renderCapture(){
+  const list=$("batchList"); list.replaceChildren();
+  cap.batches.forEach(bt=>{
+    const row=document.createElement("div"); row.className="batch";
+    const t=document.createElement("b"); t.textContent=`Batch ${bt.n}`; row.append(t);
+    const f=document.createElement("img"); f.src=bt.front; f.alt=`Batch ${bt.n} fronts`; row.append(f);
+    if (bt.back){ const b=document.createElement("img"); b.src=bt.back; b.alt=`Batch ${bt.n} backs`; row.append(b); }
+    else if (bt.noBack){ const n=document.createElement("span"); n.className="nob"; n.textContent="no backs"; row.append(n); }
+    if (!cap.busy) row.append(capButton("Remove","ghost",()=>{
+      [bt.front,bt.back].forEach(u=>u&&URL.revokeObjectURL(u));
+      cap.batches=cap.batches.filter(x=>x!==bt); cap.batches.forEach((x,i)=>x.n=i+1);
+      const last=cap.batches[cap.batches.length-1];
+      cap.step = !last ? "front" : (!last.back && !last.noBack) ? "back" : "more";
+      renderCapture();
+    }));
+    if (bt.error){ const e=document.createElement("span"); e.className="err"; e.textContent=bt.error; row.append(e); }
+    list.append(row);
+  });
+  const box=$("capStep"); box.replaceChildren();
+  const n=cap.batches.length, cur=cap.batches[n-1];
+  const h=document.createElement("h3"), p=document.createElement("p"); p.className="sub"; p.style.margin="0";
+  const row=document.createElement("div"); row.className="row";
+  const readAll=()=>capButton(`No, read ${n===1?"the batch":`all ${n} batches`}`,"primary",startReading);
+  if (cap.busy){ h.textContent="Reading your cards…"; p.textContent="This takes about a minute per batch. Keep AmCard open."; box.append(h,p); return; }
+  if (cap.step==="front"){
+    h.textContent = `Batch ${nextBatchNo()}: fronts`;
+    p.textContent = "Lay up to 10 cards face up on a plain table, with a little space between them.";
+    row.append(capButton("Photograph the fronts","primary big",()=>$("capFront").click()));
+    box.append(h,p,row);
+    if (n) { const r2=document.createElement("div"); r2.className="row"; r2.append(capButton(`No more batches: read ${n===1?"the batch":`all ${n}`}`,"ghost",startReading)); box.append(r2); }
+  } else if (cap.step==="back"){
+    h.textContent=`Batch ${cur.n}: backs`;
+    p.textContent="Turn over the cards that have something on the back, keeping each in the same place. Leave cards with a blank back as they are.";
+    row.append(capButton("Photograph the backs","primary big",()=>$("capBack").click()), capButton("No backs in this batch","",()=>{ cur.noBack=true; cap.step="more"; renderCapture(); }));
+    box.append(h,p,row);
+  } else {
+    h.textContent="Another batch?";
+    p.textContent=`${n} batch${n===1?"":"es"} photographed. Clear the table and lay out the next cards, or start reading.`;
+    row.append(capButton("Yes, next batch","",()=>{ cap.step="front"; renderCapture(); }), readAll());
+    box.append(h,p,row);
+  }
+}
+function takePhoto(input, apply){
+  input.addEventListener("change", e=>{ const f=e.target.files[0]; e.target.value=""; if (!f) return; apply(URL.createObjectURL(f)); renderCapture(); });
+}
+const nextBatchNo=()=>Math.max(0,...cap.batches.map(b=>b.n))+1;
+takePhoto($("capFront"), url=>{ cap.batches.push({ id:uid(), n:nextBatchNo(), front:url, back:null, noBack:false }); cap.step="back"; $("scanStatus").textContent=""; });
+takePhoto($("capBack"), url=>{ const cur=cap.batches[cap.batches.length-1]; if (cur.back) URL.revokeObjectURL(cur.back); cur.back=url; cur.noBack=false; cap.step="more"; });
+
+async function startReading(){
+  if (cap.busy || !cap.batches.length) return;
+  const st=$("scanStatus"); st.classList.remove("err");
+  cap.busy=true; renderCapture();
+  const total=cap.batches.length; let cards=0, withBack=0, failed=0;
+  for (const bt of [...cap.batches]){
+    const tag = total>1 ? `Batch ${bt.n} of ${total}: ` : "";
+    const group={ id:bt.id, n:state.groups.length+1, backsDone:false };
+    try {
+      bt.error="";
+      const found=await readFrontPhoto(bt.front, group, st, tag);
+      cards+=found;
+      if (bt.back && found){ const r=await readBackPhoto(bt.back, group, st, tag); withBack+=r.added; }
+      [bt.front,bt.back].forEach(u=>u&&URL.revokeObjectURL(u));
+      cap.batches=cap.batches.filter(x=>x!==bt);          // done: off the list
+      if (!found) { st.textContent=`${tag}no cards found.`; }
+      renderQueue();
+    } catch(e){
+      if (e.message==="locked"){ cap.busy=false; return; }
+      // Drop any half-read cards of this batch, keep its photos for another try.
+      state.pending=state.pending.filter(c=>c.groupId!==group.id); state.groups=state.groups.filter(g=>g!==group);
+      bt.error=`Couldn't read this batch: ${e.message}`; failed++;
+    }
+  }
+  cap.busy=false;
+  cap.step = cap.batches.length ? "more" : "front";
+  renderCapture(); renderQueue();
+  const done=`Read ${cards} card${cards===1?"":"s"}${withBack?`, ${withBack} with a back`:""}.`;
+  if (failed){ st.textContent=`${done} ${failed} batch${failed===1?"":"es"} couldn't be read (see above). Tap the read button to try again, or Remove them.`; st.classList.add("err"); }
+  else st.textContent = cards ? `${done} Check them below, then tap Save all.` : "No business cards found in those photos.";
+}
 function renderGroups(){
   const live=state.groups.filter(g=>state.pending.some(c=>c.groupId===g.id));
   state.groups=live;
@@ -1171,7 +1236,7 @@ function renderGroups(){
   for (const g of live){
     const n=state.pending.filter(c=>c.groupId===g.id).length, nb=state.pending.filter(c=>c.groupId===g.id&&c.backUrl).length;
     const row=document.createElement("div"); row.className="group";
-    const t=document.createElement("span"); t.textContent=`${live.length>1?`Photo ${g.n}: `:""}${n} card${n===1?"":"s"}${nb?` · ${nb} with back`:""}`;
+    const t=document.createElement("span"); t.textContent=`${live.length>1?`Batch ${g.n}: `:""}${n} card${n===1?"":"s"}${nb?` · ${nb} with back`:""}`;
     const b=document.createElement("button"); b.className=nb?"":"primary"; b.textContent = nb ? "Retake backs" : "Add backs";
     b.onclick=()=>{ state.backGroup=g.id; $("backFile").click(); };
     row.append(t,b); box.append(row);
@@ -1201,7 +1266,7 @@ async function saveCards(list){
     }
     renderQueue(); await loadCards();
     toast(`Saved ${list.length} card${list.length>1?"s":""}`);
-    if (!state.pending.length && !$("scanSheet").hidden){ $("scanSheet").hidden=true; document.body.style.overflow=""; $("scanStatus").textContent=""; }
+    if (!state.pending.length && !cap.batches.length && !$("scanSheet").hidden){ $("scanSheet").hidden=true; document.body.style.overflow=""; $("scanStatus").textContent=""; }
   } catch(e){ if (e.message!=="locked") toast("Couldn't save: "+e.message); throw e; }
 }
 
