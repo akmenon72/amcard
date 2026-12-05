@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261205095650">
+<meta name="amcard-build" content="20261205100831">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -210,6 +210,7 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
             <button id="backupBtn">Download backup (.zip)</button>
             <button id="csvBtn">Download spreadsheet (.csv)</button>
             <button id="tidyAllBtn">Straighten all card photos</button>
+            <button id="uprightBtn">Fix upside-down photos</button>
             <button id="lockBtn">Lock AmCard</button>
           </div>
         </div>
@@ -552,6 +553,52 @@ function factRow(label, value, kind){
   if (href){ const a=document.createElement("a"); a.className="btn"; a.href=href; if(kind==="url"){a.target="_blank";a.rel="noopener";} a.textContent = kind==="tel"?"Call":kind==="email"?"Email":"Open"; acts.append(a); }
   r.append(left,acts); return r;
 }
+/* ---------- right way up: a last check on finished card photos ---------- */
+// items: [{ canvas, apply(newCanvas) }]. Claude looks at each finished photo on its own and says how far it must
+// turn for the text to read normally; photos that need it are turned. The check is a safety net: if it can't run,
+// the photos are kept as they are.
+async function uprightFix(items, st, tag=""){
+  let fixed=0;
+  for (let i=0;i<items.length;i+=8){
+    const part=items.slice(i,i+8);
+    if (st) st.textContent=`${tag}Checking the photos are the right way up…`;
+    let rots;
+    try { rots=(await api("/scan",{method:"POST",body:JSON.stringify({mode:"upright",images:part.map(it=>({media_type:"image/jpeg",data:b64(draw(it.canvas,0,0,it.canvas.width,it.canvas.height,800),.8)}))})})).rotations||[]; }
+    catch(e){ if (e.message==="locked") throw e; continue; }
+    for (let k=0;k<part.length;k++){ const r=Number(rots[k])||0; if (r){ await part[k].apply(rotateCanvas(part[k].canvas, r)); fixed++; } }
+  }
+  return fixed;
+}
+async function b64Canvas(b){ const im=await loadImage("data:image/jpeg;base64,"+b); return draw(im,0,0,im.naturalWidth,im.naturalHeight,4000); }
+async function urlCanvas(u){
+  const r=await fetch(u); if (!r.ok) throw new Error("Couldn't load a card photo.");
+  const o=URL.createObjectURL(await r.blob());
+  try { const i=await loadImage(o); return draw(i,0,0,i.naturalWidth,i.naturalHeight,4000); } finally { URL.revokeObjectURL(o); }
+}
+// Scanned cards (not yet saved): check fronts and backs.
+async function uprightPending(cards, st, tag){
+  const items=[];
+  for (const c of cards){
+    if (c.image) items.push({ canvas: await b64Canvas(c.image), apply: cv=>{ c.image=b64(cv,.85); c.cropUrl=cv.toDataURL("image/jpeg",.7); } });
+    if (c.imageBack) items.push({ canvas: await b64Canvas(c.imageBack), apply: cv=>{ c.imageBack=b64(cv,.85); c.backUrl=cv.toDataURL("image/jpeg",.7); } });
+  }
+  return uprightFix(items, st, tag);
+}
+// Saved cards: check every front and back photo and save the ones that were turned.
+async function uprightSaved(cards, st){
+  const items=[], changed=new Map();
+  for (const c of cards){
+    for (const [u,key] of [[c.imageUrl,"image"],[c.imageBackUrl,"imageBack"]]){
+      if (!u) continue;
+      try { items.push({ canvas: await urlCanvas(u), apply: cv=>{ const m=changed.get(c.id)||{...c}; m[key]=b64(cv,.85); changed.set(c.id,m); } }); } catch(e){}
+    }
+    if (st) st.textContent=`Loading photos… ${items.length}`;
+  }
+  const n=await uprightFix(items, st);
+  if (changed.size){ if (st) st.textContent=`Saving ${changed.size} card${changed.size===1?"":"s"}…`; await saveCards([...changed.values()], null, {quiet:true}); }
+  return n;
+}
+
 async function tidyPhotos(list, st){
   const cards=list.filter(c=>c.imageUrl); let done=0;
   for (let s=0;s<cards.length;s+=5){
@@ -564,9 +611,10 @@ async function tidyPhotos(list, st){
       try { const i=await loadImage(url); return draw(i,0,0,i.naturalWidth,i.naturalHeight,1568); } finally { URL.revokeObjectURL(url); }
     }));
     const { cards: got } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"corners",images:srcs.map(c=>({media_type:"image/jpeg",data:b64(c)}))})});
+    const photos=part.map((c,k)=>cardPhoto(srcs[k], got[k]?.corners, ()=>srcs[k], got[k]?.rotation));
+    await uprightFix(photos.map((cv,k)=>({ canvas: cv, apply: t=>{ photos[k]=t; } })), st);
     const payload=part.map((c,k)=>{
-      const photo=cardPhoto(srcs[k], got[k]?.corners, ()=>srcs[k], got[k]?.rotation);
-      const r={id:c.id,confidence:c.confidence||"high",image:b64(photo,.82)}; for (const [f] of FIELDS) r[f]=clean(c[f]); return r;
+      const r={id:c.id,confidence:c.confidence||"high",image:b64(photos[k],.82)}; for (const [f] of FIELDS) r[f]=clean(c[f]); return r;
     });
     await api("/cards",{method:"PUT",body:JSON.stringify({cards:payload})});
     done+=part.length;
@@ -574,6 +622,11 @@ async function tidyPhotos(list, st){
   await loadCards();
   return done;
 }
+$("uprightBtn").onclick=async()=>{
+  const st=$("listStatus"); st.classList.remove("err");
+  try { const n=await uprightSaved(state.cards, st); st.textContent = n ? `Turned ${n} photo${n===1?"":"s"} the right way up.` : "All photos are already the right way up."; }
+  catch(e){ if (e.message!=="locked"){ st.textContent="Couldn't check the photos: "+e.message; st.classList.add("err"); } }
+};
 $("tidyAllBtn").onclick=async()=>{
   const st=$("listStatus"); st.classList.remove("err");
   try { const n=await tidyPhotos(state.cards, st); st.textContent=n?`Straightened ${n} photo${n>1?"s":""}.`:"No card photos to straighten."; }
@@ -625,7 +678,8 @@ $("detailBackFile").addEventListener("change", async e=>{
     if (r.relation==="same_front"){ toast("That photo shows the front again. Turn the card over and try once more."); return; }
     if (r.relation==="no_card"){ toast("No card found in that photo. Try again."); return; }
     if (r.relation==="blank_back"){ toast("That side is completely blank, so it wasn't added."); return; }
-    const photo=cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), r.corners, ()=>back, r.rotation);
+    let photo=cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), r.corners, ()=>back, r.rotation);
+    await uprightFix([{ canvas: photo, apply: t=>{ photo=t; } }]);
     // English on this side, another language on the saved front: this side becomes the card's photo.
     // English on this side and another language on the saved front: this side becomes the main photo, the old front the back.
     const swap = r.relation==="english_back" || (r.mainSide==="back" && r.relation!=="blank_back");
@@ -902,8 +956,7 @@ $("scanClose").onclick=()=>{
 /* ---------- backs: match a photo of the turned-over cards to the fronts by position ---------- */
 // Pair fronts and backs by where they lie. The second photo may be taken from a slightly different spot,
 // so positions are compared after removing the overall shift (and, with the same number of cards, the scale).
-function matchPositions(F, B){
-  if (!F.length || !B.length) return [];
+function fitLayout(F, B){
   const mean=P=>[P.reduce((a,p)=>a+p[0],0)/P.length, P.reduce((a,p)=>a+p[1],0)/P.length];
   const spread=(P,m)=>Math.sqrt(P.reduce((a,p)=>a+(p[0]-m[0])**2+(p[1]-m[1])**2,0)/P.length)||1;
   const tries=[];
@@ -911,8 +964,10 @@ function matchPositions(F, B){
   const near=F.map(f=>{ let best=null,d=1e9; B.forEach(b=>{ const x=Math.hypot(f[0]-b[0],f[1]-b[1]); if (x<d){d=x;best=b;} }); return [best[0]-f[0],best[1]-f[1]]; });
   const med=k=>near.map(v=>v[k]).sort((a,b)=>a-b)[Math.floor(near.length/2)];
   const off=[med(0),med(1)]; tries.push({f:p=>[p[0]+off[0],p[1]+off[1]], b:p=>p}); // shifted
-  if (F.length===B.length && F.length>1){                          // shifted and zoomed
-    const mf=mean(F), mb=mean(B), sf=spread(F,mf), sb=spread(B,mb);
+  const mf=mean(F), mb=mean(B);
+  tries.push({f:p=>[p[0]-mf[0],p[1]-mf[1]], b:p=>[p[0]-mb[0],p[1]-mb[1]]});        // centred on each other
+  if (F.length===B.length && F.length>1){                          // centred and zoomed
+    const sf=spread(F,mf), sb=spread(B,mb);
     tries.push({f:p=>[(p[0]-mf[0])/sf,(p[1]-mf[1])/sf], b:p=>[(p[0]-mb[0])/sb,(p[1]-mb[1])/sb], scale:1/sf});
   }
   let best=null;
@@ -921,8 +976,22 @@ function matchPositions(F, B){
     pairs.sort((a,b)=>a[0]-b[0]);
     const usedF=new Set(), usedB=new Set(), out=[]; let cost=0;
     for (const [d,i,j] of pairs){ if (usedF.has(i)||usedB.has(j)||d>.18) continue; usedF.add(i); usedB.add(j); out.push([i,j]); cost+=d; }
-    const score=out.length*10-cost;
+    const score=out.length*10-cost*20;
     if (!best||score>best.score) best={score,out};
+  }
+  return best;
+}
+// The backs photo may be turned compared with the fronts photo (the phone switched between portrait and
+// landscape). Positions are in units of the photo's longer side. Every quarter turn of the backs layout is
+// tried; the turn Claude reported (prior) gets a head start, but a clearly better fit of the layout wins.
+function matchPositions(F, B, prior=0){
+  if (!F.length || !B.length) return [];
+  const turn=(p,deg)=>{ const k=((deg/90|0)%4+4)%4; return k===0?p : k===1?[-p[1],p[0]] : k===2?[-p[0],-p[1]] : [p[1],-p[0]]; };
+  let best=null;
+  for (const deg of [0,90,180,270]){
+    const r=fitLayout(F, B.map(p=>turn(p,deg)));
+    const score=r.score+(deg===prior?6:0);
+    if (!best||score>best.score) best={...r, score, deg};
   }
   return best.out;
 }
@@ -936,7 +1005,19 @@ async function readBackPhoto(url, group, st, tag=""){
   const { cards: found } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"locate",images:[{media_type:"image/jpeg",data:b64(full)}]})});
   const backs=found.map(c=>{ const b=(c.box||[]).map(Number); return { box:c.box, center: b.length===4&&b.every(Number.isFinite)?[(b[0]+b[2])/2,(b[1]+b[3])/2]:[.5,.5] }; });
   // One card each side: they belong together whatever the position.
-  const pairs = fronts.length===1 && backs.length===1 ? [[0,0]] : matchPositions(fronts.map(c=>c.center), backs.map(b=>b.center));
+  let pairs;
+  if (fronts.length===1 && backs.length===1) pairs=[[0,0]];
+  else {
+    // How is the backs photo turned compared with the fronts photo? Ask Claude, then check against the layout.
+    let prior=0;
+    if (group.frontSmall){
+      st.textContent=`${tag}Lining up the two photos…`;
+      try { prior=(await api("/scan",{method:"POST",body:JSON.stringify({mode:"align",images:[{media_type:"image/jpeg",data:group.frontSmall},{media_type:"image/jpeg",data:b64(draw(img,0,0,img.naturalWidth,img.naturalHeight,1000),.8)}]})})).rotation||0; }
+      catch(e){ if (e.message==="locked") throw e; }
+    }
+    const [fw,fh]=group.size||[1,1], fm=Math.max(fw,fh), bw=img.naturalWidth, bh=img.naturalHeight, bm=Math.max(bw,bh);
+    pairs = matchPositions(fronts.map(c=>[c.center[0]*fw/fm, c.center[1]*fh/fm]), backs.map(b=>[b.center[0]*bw/bm, b.center[1]*bh/bm]), prior);
+  }
   let added=0, blank=0, unturned=0, foreign=0, switched=0;
   for (let s0=0;s0<pairs.length;s0+=4){
     const part=pairs.slice(s0,s0+4);
@@ -1208,6 +1289,9 @@ async function readFrontPhoto(url, group, st, tag=""){
     state.pending.push(card); found++;
   });
   if (found && !state.groups.includes(group)) state.groups.push(group);
+  // For matching the backs later: the photo's shape and a small copy to compare with the backs photo.
+  group.size=[img.naturalWidth,img.naturalHeight];
+  group.frontSmall=b64(draw(img,0,0,img.naturalWidth,img.naturalHeight,1000),.8);
   return found;
 }
 
@@ -1267,7 +1351,7 @@ async function startReading(){
   if (cap.busy || !cap.batches.length) return;
   const st=$("scanStatus"); st.classList.remove("err");
   cap.busy=true; renderCapture();
-  const total=cap.batches.length; let cards=0, withBack=0, failed=0, switched=0, foreign=0, saved=0, unsaved=0, toCheck=0;
+  const total=cap.batches.length; let cards=0, withBack=0, failed=0, switched=0, foreign=0, saved=0, unsaved=0, toCheck=0, turned=0;
   for (const bt of [...cap.batches]){
     const tag = total>1 ? `Batch ${bt.n} of ${total}: ` : "";
     const group={ id:bt.id, n:state.groups.length+1, backsDone:false };
@@ -1280,8 +1364,10 @@ async function startReading(){
       cap.batches=cap.batches.filter(x=>x!==bt);          // done: off the list
       if (!found) { st.textContent=`${tag}no cards found.`; }
       renderQueue();
-      // Save this batch straight away; a card that doesn't save stays on this screen with "Save all".
+      // Last check that every photo is the right way up, then save this batch straight away;
+      // a card that doesn't save stays on this screen with "Save all".
       const batchCards=state.pending.filter(c=>c.groupId===group.id);
+      if (batchCards.length) turned+=await uprightPending(batchCards, st, tag);
       toCheck+=batchCards.filter(c=>c.confidence==="low").length;
       if (batchCards.length){
         try { await saveCards(batchCards, t=>{ st.textContent=tag+t; }, {quiet:true}); saved+=batchCards.length; }
@@ -1297,7 +1383,7 @@ async function startReading(){
   cap.busy=false;
   cap.step = cap.batches.length ? "more" : "front";
   renderCapture(); renderQueue();
-  const done=`Saved ${saved} card${saved===1?"":"s"}${withBack?`, ${withBack} with a back`:""}${switched?`, ${switched} switched to the English side`:""}.`;
+  const done=`Saved ${saved} card${saved===1?"":"s"}${withBack?`, ${withBack} with a back`:""}${switched?`, ${switched} switched to the English side`:""}${turned?`, ${turned} photo${turned===1?"":"s"} turned the right way up`:""}.`;
   const check = toCheck ? ` ${toCheck} marked "Check" in your list: open them to correct anything.` : "";
   const problems=[];
   if (unsaved) problems.push(`${unsaved} card${unsaved===1?"":"s"} didn't save (below): tap Save all to try again.`);
