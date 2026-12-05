@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261205090819">
+<meta name="amcard-build" content="20261205090926">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -616,10 +616,11 @@ $("detailBackFile").addEventListener("change", async e=>{
     const photo=cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), r.corners, ()=>back);
     // English on this side, another language on the saved front: this side becomes the card's photo.
     // English on this side and another language on the saved front: this side becomes the main photo, the old front the back.
-    const upd = r.relation==="english_back" ? {...c, image:b64(photo,.82), imageBack:b64(frontKeep,.82)} : {...c, imageBack:b64(photo,.82)};
+    const swap = r.relation==="english_back" || (r.mainSide==="back" && r.relation!=="blank_back");
+    const upd = swap ? {...c, image:b64(photo,.82), imageBack:b64(frontKeep,.82)} : {...c, imageBack:b64(photo,.82)};
     if (r.relation!=="blank_back") for (const [k] of CARD_FIELDS) if (typeof r[k]==="string") upd[k]=clean(r[k]);
     await saveCards([upd]);
-    toast(r.relation==="english_back" ? "Switched the card to its English side." : r.relation==="back" ? "Back added. New details from it are on the card." : "Back photo added.");
+    toast(swap ? "Switched the card to its English side." : r.relation==="back" ? "Back added. New details from it are on the card." : "Back photo added.");
   } catch(err){ if (err.message!=="locked") toast("Couldn't add the back: "+err.message); }
   finally { URL.revokeObjectURL(url); }
 });
@@ -919,8 +920,8 @@ async function readBackPhoto(url, group, st, tag=""){
       const bx=cropBox(img,backs[part[k][1]].box,.035);
       const src = bx ? draw(img,...bx,2000) : draw(img,0,0,img.naturalWidth,img.naturalHeight,2000);
       const photo=cardPhoto(src, r.corners, ()=>crops[k]);
-      if (rel==="english_back"){
-        // The front is in another language: the English side becomes the main photo, the other side the back.
+      if (rel==="english_back" || (r.mainSide==="back" && rel!=="blank_back")){
+        // The name is in English only on the reverse: that side becomes the main photo, the other side the back.
         card.imageBack=card.image; card.backUrl=card.cropUrl;
         card.image=b64(photo,.82); card.cropUrl=photo.toDataURL("image/jpeg",.7);
         switched++;
