@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261205095524">
+<meta name="amcard-build" content="20261205095650">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -135,6 +135,7 @@ mark{background:var(--accent-soft);color:inherit;border-radius:2px}
 .capstep h3{margin:0;font-family:var(--display);font-size:1.1rem}
 .capstep .big{padding:16px;font-size:1.05rem}
 .capstep .row button{flex:1 1 auto}
+.card .check{display:inline-block;font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--warn);background:var(--warn-soft);border-radius:99px;padding:1px 7px;vertical-align:2px}
 .fab{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:6;border-radius:99px;padding:14px 20px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.2)}
 
 /* sheets */
@@ -427,7 +428,7 @@ $("lockBtn").onclick=()=>lock();
 
 /* ---------- list & search ---------- */
 async function loadCards(){ const { cards, myCardId, photoLink } = await api("/cards"); state.cards=cards; state.myCardId=myCardId||""; state.photoLink=photoLink||""; renderList(); if (state.open) renderDetail(); }
-function haystack(c){ return fold(FIELDS.map(([f])=>c[f]||"").join(" ")+" "+(c.mobile||"").replace(/\D/g,"")+" "+(c.phone||"").replace(/\D/g,"")); }
+function haystack(c){ return fold((c.confidence==="low"?"check ":"")+FIELDS.map(([f])=>c[f]||"").join(" ")+" "+(c.mobile||"").replace(/\D/g,"")+" "+(c.phone||"").replace(/\D/g,"")); }
 function matches(c, words){ if (!words.length) return true; const h=haystack(c); return words.every(w=>h.includes(w)); }
 const SORTS = {
   new: (a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)),
@@ -482,6 +483,7 @@ function cardRow(c, words){
     const b=document.createElement("button"); b.className="card"; b.type="button";
     const info=document.createElement("div"); info.style.minWidth="0";
     const n=document.createElement("div"); n.className="n"; highlight(n, fullName(c), words);
+    if (c.confidence==="low"){ const ck=document.createElement("span"); ck.className="check"; ck.textContent="Check"; ck.title="Claude wasn't sure about some details. Open the card to check them."; n.append(" ",ck); }
     const t=document.createElement("div"); t.className="t"; highlight(t, [c.title,c.company].filter(Boolean).join(" · "), words);
     const l=document.createElement("div"); l.className="l"; highlight(l, place(c) || c.mobile || c.phone || c.email || "", words);
     info.append(n); if (t.textContent) info.append(t); if (l.textContent) info.append(l);
@@ -750,7 +752,7 @@ function renderDetail(){
     }
   }
   else { const n=document.createElement("div"); n.className="noimg"; n.textContent="No photo for this card (saved before AmCard kept card photos)."; body.append(n); }
-  if (state.editing){ body.append(editForm(c, { onSave: async (card)=>{ await saveCards([card]); state.editing=false; renderDetail(); }, onDelete: ()=>deleteCard(c) })); return; }
+  if (state.editing){ body.append(editForm(c, { onSave: async (card)=>{ await saveCards([{...card, confidence:"high"}]); state.editing=false; renderDetail(); }, onDelete: ()=>deleteCard(c) })); return; }
   const who=document.createElement("div"); who.className="who";
   const h=document.createElement("h2"); h.id="dName"; h.textContent=fullName(c);
   const t=document.createElement("div"); t.className="t"; t.textContent=[c.title,c.department,c.company].filter(Boolean).join(" · ");
@@ -1265,7 +1267,7 @@ async function startReading(){
   if (cap.busy || !cap.batches.length) return;
   const st=$("scanStatus"); st.classList.remove("err");
   cap.busy=true; renderCapture();
-  const total=cap.batches.length; let cards=0, withBack=0, failed=0, switched=0, foreign=0;
+  const total=cap.batches.length; let cards=0, withBack=0, failed=0, switched=0, foreign=0, saved=0, unsaved=0, toCheck=0;
   for (const bt of [...cap.batches]){
     const tag = total>1 ? `Batch ${bt.n} of ${total}: ` : "";
     const group={ id:bt.id, n:state.groups.length+1, backsDone:false };
@@ -1278,6 +1280,13 @@ async function startReading(){
       cap.batches=cap.batches.filter(x=>x!==bt);          // done: off the list
       if (!found) { st.textContent=`${tag}no cards found.`; }
       renderQueue();
+      // Save this batch straight away; a card that doesn't save stays on this screen with "Save all".
+      const batchCards=state.pending.filter(c=>c.groupId===group.id);
+      toCheck+=batchCards.filter(c=>c.confidence==="low").length;
+      if (batchCards.length){
+        try { await saveCards(batchCards, t=>{ st.textContent=tag+t; }, {quiet:true}); saved+=batchCards.length; }
+        catch(e2){ if (e2.message==="locked"){ cap.busy=false; return; } const left=state.pending.filter(c=>c.groupId===group.id).length; saved+=batchCards.length-left; unsaved+=left; }
+      }
     } catch(e){
       if (e.message==="locked"){ cap.busy=false; return; }
       // Drop any half-read cards of this batch, keep its photos for another try.
@@ -1288,9 +1297,18 @@ async function startReading(){
   cap.busy=false;
   cap.step = cap.batches.length ? "more" : "front";
   renderCapture(); renderQueue();
-  const done=`Read ${cards} card${cards===1?"":"s"}${withBack?`, ${withBack} with a back`:""}${switched?`, ${switched} switched to the English side`:""}.`;
-  if (failed){ st.textContent=`${done} ${failed} batch${failed===1?"":"es"} couldn't be read (see above). Tap the read button to try again, or Remove them.`; st.classList.add("err"); }
-  else st.textContent = cards ? `${done} Check them below, then tap Save all.` : "No business cards found in those photos.";
+  const done=`Saved ${saved} card${saved===1?"":"s"}${withBack?`, ${withBack} with a back`:""}${switched?`, ${switched} switched to the English side`:""}.`;
+  const check = toCheck ? ` ${toCheck} marked "Check" in your list: open them to correct anything.` : "";
+  const problems=[];
+  if (unsaved) problems.push(`${unsaved} card${unsaved===1?"":"s"} didn't save (below): tap Save all to try again.`);
+  if (failed) problems.push(`${failed} batch${failed===1?"":"es"} couldn't be read (above): tap the read button to try again, or Remove ${failed===1?"it":"them"}.`);
+  if (problems.length){ st.textContent=`${done}${check} ${problems.join(" ")}`; st.classList.add("err"); }
+  else if (!cards) st.textContent="No business cards found in those photos.";
+  else {
+    // All read and saved: back to the list, which now shows the new cards.
+    toast(`${done}${check}`);
+    $("scanSheet").hidden=true; document.body.style.overflow=""; st.textContent="";
+  }
 }
 function renderGroups(){
   const live=state.groups.filter(g=>state.pending.some(c=>c.groupId===g.id));
@@ -1325,7 +1343,7 @@ $("saveAll").onclick=async()=>{
 
 // Saves one card per request (its photos make each request large), shows progress, and keeps whatever
 // didn't save in the review list with the reason, so "Save all" can simply be tapped again.
-async function saveCards(list, progress){
+async function saveCards(list, progress, opts={}){
   if (!list.length) return;
   let done=0;
   try {
@@ -1337,11 +1355,12 @@ async function saveCards(list, progress){
       state.pending=state.pending.filter(p=>p.id!==c.id); done++;
     }
     renderQueue(); await loadCards();
+    if (opts.quiet) return;
     toast(`Saved ${list.length} card${list.length>1?"s":""}`);
     if (!state.pending.length && !cap.batches.length && !$("scanSheet").hidden){ $("scanSheet").hidden=true; document.body.style.overflow=""; $("scanStatus").textContent=""; }
   } catch(e){
     if (done){ renderQueue(); loadCards().catch(()=>{}); }
-    if (e.message!=="locked"){
+    if (e.message!=="locked" && !opts.quiet){
       const msg=`Saved ${done} of ${list.length}. The next card didn't save: ${e.message}`;
       toast(list.length>1 ? msg : "Couldn't save: "+e.message);
       if (list.length>1){ const st=$("scanStatus"); st.textContent=msg+" Tap Save all to try again."; st.classList.add("err"); }
