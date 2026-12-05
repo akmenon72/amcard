@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261205100831">
+<meta name="amcard-build" content="20261205102321">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -211,6 +211,7 @@ label.drop input{position:absolute;opacity:0;width:1px;height:1px}
             <button id="csvBtn">Download spreadsheet (.csv)</button>
             <button id="tidyAllBtn">Straighten all card photos</button>
             <button id="uprightBtn">Fix upside-down photos</button>
+            <button id="shadowBtn">Remove shadows from photos</button>
             <button id="lockBtn">Lock AmCard</button>
           </div>
         </div>
@@ -622,6 +623,22 @@ async function tidyPhotos(list, st){
   await loadCards();
   return done;
 }
+// Re-run the lighting clean-up (shadows, tint, brightness) on saved photos, front and back; nothing is re-cut.
+$("shadowBtn").onclick=async()=>{
+  const st=$("listStatus"); st.classList.remove("err");
+  const list=state.cards.filter(c=>c.imageUrl); let n=0, done=0;
+  try {
+    for (const c of list){
+      st.textContent=`Cleaning up photos… ${++done} of ${list.length}`;
+      const upd={...c};
+      try { upd.image=b64(enhance(await urlCanvas(c.imageUrl)),.85); n++; } catch(e){}
+      if (c.imageBackUrl) try { upd.imageBack=b64(enhance(await urlCanvas(c.imageBackUrl)),.85); n++; } catch(e){}
+      if (upd.image||upd.imageBack) await saveCards([upd], null, {quiet:true});
+      shareCache.delete(c.id);
+    }
+    st.textContent=`Cleaned up ${n} photo${n===1?"":"s"}.`;
+  } catch(e){ if (e.message!=="locked"){ st.textContent="Couldn't finish: "+e.message; st.classList.add("err"); } }
+};
 $("uprightBtn").onclick=async()=>{
   const st=$("listStatus"); st.classList.remove("err");
   try { const n=await uprightSaved(state.cards, st); st.textContent = n ? `Turned ${n} photo${n===1?"":"s"} the right way up.` : "All photos are already the right way up."; }
@@ -1171,7 +1188,7 @@ function enhance(canvas){
   const W=canvas.width, H=canvas.height, ctx=canvas.getContext("2d");
   const im=ctx.getImageData(0,0,W,H), d=im.data;
   // Sample a grid of cells; each cell's paper colour = the average of its brightest pixels.
-  const GX=24, GY=Math.max(8,Math.round(24*H/W)), cells=[];
+  const GX=40, GY=Math.max(12,Math.round(40*H/W)), cells=[];
   for (let gy=0;gy<GY;gy++) for (let gx=0;gx<GX;gx++){
     const x0=Math.floor(gx*W/GX), x1=Math.floor((gx+1)*W/GX), y0=Math.floor(gy*H/GY), y1=Math.floor((gy+1)*H/GY);
     const px=[];
@@ -1196,19 +1213,80 @@ function enhance(canvas){
 
   let gain, paperMode=false; // per-pixel channel multipliers
   if (looksLikePaper && share>=.2){
-    // Brightness varies across the card (shadow, dark corner); the colour cast is the same everywhere.
+    // A local map of the paper's colour and brightness: a phone's shadow has an edge and often a brownish
+    // tint (light reflected from the table), so no smooth curve fits it. Plain-paper cells, including shadowed
+    // ones (darker, slightly tinted, but still plain), give the paper colour where they are; cells with text
+    // or a logo take it from their neighbours. Dividing by this map turns all paper, shadow included, white,
+    // while ink and coloured logos keep their colour.
     paperMode=true;
-    const surf=fitSurface(paper.map(c=>[c.x,c.y,c.l]));
-    const refL=(refRGB[0]+refRGB[1]+refRGB[2])/3, cast=refRGB.map(v=>refL/Math.max(v,1));
-    const target=252;
-    gain=(x,y,ch)=>Math.min(3.4, Math.max(.85, target/Math.max(surf(x,y),20)))*cast[ch]; // cap brightness, not colour balance
+    const isPaper=cells.map(c=>{ const [r,g]=chroma(c); return c.l>=lmax*.15 && Math.hypot(r-ref[0],g-ref[1])<.07 && c.flat<40; });
+    let bg=cells.map((c,i)=>isPaper[i]?c.c.slice():null);
+    // Fill text/logo cells from neighbouring paper, growing outwards until every cell has a value.
+    for (let pass=0;pass<GX+GY && bg.some(v=>!v);pass++){
+      const next=bg.slice();
+      for (let gy=0;gy<GY;gy++) for (let gx=0;gx<GX;gx++){
+        const i=gy*GX+gx; if (bg[i]) continue;
+        let n=0; const sum=[0,0,0];
+        for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){
+          const x=gx+dx, y=gy+dy; if ((!dx&&!dy)||x<0||y<0||x>=GX||y>=GY) continue;
+          const v=bg[y*GX+x]; if (v){ sum[0]+=v[0]; sum[1]+=v[1]; sum[2]+=v[2]; n++; }
+        }
+        if (n) next[i]=sum.map(t=>t/n);
+      }
+      bg=next;
+    }
+    bg=bg.map(v=>v||refRGB.slice());
+    // Light smoothing so cell borders don't show, keeping the shadow's edge fairly sharp.
+    const sm=bg.map((v,i)=>{ const gx=i%GX, gy=(i/GX)|0; let n=0; const sum=[0,0,0];
+      for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){ const x=gx+dx, y=gy+dy; if (x<0||y<0||x>=GX||y>=GY) continue; const w=(dx||dy)?1:4, u=bg[y*GX+x]; sum[0]+=u[0]*w; sum[1]+=u[1]*w; sum[2]+=u[2]*w; n+=w; }
+      return sum.map(t=>t/n); });
+    const target=255; // pure white paper, so a slightly over-corrected shadow edge can't show as a line
+    // Gain per cell and channel (per channel also removes the tint), read with bilinear interpolation between cell centres.
+    const cellGain=sm.map(v=>v.map(c=>Math.min(3.6, Math.max(.85, target/Math.max(c,20)))));
+    const coarse=(x,y,arr,ch)=>{
+      const fx=Math.min(GX-1,Math.max(0,x*GX-.5)), fy=Math.min(GY-1,Math.max(0,y*GY-.5));
+      const x0=Math.floor(fx), y0=Math.floor(fy), x1=Math.min(GX-1,x0+1), y1=Math.min(GY-1,y0+1), tx=fx-x0, ty=fy-y0;
+      const g=(cx,cy)=>arr(cy*GX+cx,ch);
+      return (g(x0,y0)*(1-tx)+g(x1,y0)*tx)*(1-ty)+(g(x0,y1)*(1-tx)+g(x1,y1)*tx)*ty;
+    };
+    // Fine layer for plain paper: on a small copy, take the brightest value near each point (this removes
+    // thin text strokes) and soften it. It follows a shadow's edge closely; where a cell holds bold text or
+    // a logo, the coarse map above is used instead, so they are never washed out.
+    const sw=Math.min(360,W), sh=Math.max(1,Math.round(H*sw/W)), small=draw(canvas,0,0,W,H,sw);
+    const sd=small.getContext("2d").getImageData(0,0,small.width,small.height).data, SW=small.width, SH=small.height;
+    const fine=[0,1,2].map(ch=>{
+      let a=new Float32Array(SW*SH); for (let i=0;i<SW*SH;i++) a[i]=sd[i*4+ch];
+      const pass=(src,horiz,rad,op)=>{ const out=new Float32Array(SW*SH);
+        for (let y=0;y<SH;y++) for (let x=0;x<SW;x++){ let m=op==="min"?255:0, n=0;
+          for (let t=-rad;t<=rad;t++){ const xx=horiz?x+t:x, yy=horiz?y:y+t; if (xx<0||yy<0||xx>=SW||yy>=SH) continue; const v=src[yy*SW+xx];
+            if (op==="max"){ if (v>m) m=v; } else if (op==="min"){ if (v<m) m=v; } else { m+=v; n++; } }
+          out[y*SW+x]= op==="avg" ? m/n : m; }
+        return out; };
+      // "Closing": brightest-nearby removes thin dark text, darkest-nearby then puts a shadow's edge back in place.
+      a=pass(a,true,4,"max"); a=pass(a,false,4,"max"); a=pass(a,true,4,"min"); a=pass(a,false,4,"min");
+      a=pass(a,true,1,"avg"); a=pass(a,false,1,"avg");
+      return a; });
+    // Where the closed image looks like paper (paper's colour, shadow included, not too dark) use the fine layer;
+    // elsewhere (a coloured logo, a dark band) the coarse map, so those keep their colour.
+    const wSmall=new Float32Array(SW*SH);
+    for (let i=0;i<SW*SH;i++){ const r=fine[0][i], g=fine[1][i], bl=fine[2][i], sum=r+g+bl+1, l=sum/3;
+      wSmall[i] = (l>=lmax*.15 && Math.hypot(r/sum-ref[0], g/sum-ref[1])<.07) ? 1 : 0; }
+    const wAt=(x,y)=>{ const fx=Math.min(SW-1,x*SW), fy=Math.min(SH-1,y*SH); return wSmall[Math.round(fy)*SW+Math.round(fx)]; };
+    const fineAt=(x,y,ch)=>{ const fx=Math.min(SW-1,x*SW), fy=Math.min(SH-1,y*SH), x0=Math.floor(fx), y0=Math.floor(fy), x1=Math.min(SW-1,x0+1), y1=Math.min(SH-1,y0+1), tx=fx-x0, ty=fy-y0, f=fine[ch];
+      return (f[y0*SW+x0]*(1-tx)+f[y0*SW+x1]*tx)*(1-ty)+(f[y1*SW+x0]*(1-tx)+f[y1*SW+x1]*tx)*ty; };
+    gain=(x,y,ch)=>{
+      const cb=coarse(x,y,(i,c)=>sm[i][c],ch), w=wAt(x,y);
+      const fb=Math.max(fineAt(x,y,ch), cb*.45);
+      const b=w*fb+(1-w)*cb;
+      return Math.min(3.6, Math.max(.85, target/Math.max(b,20)));
+    };
   } else {
     // Coloured or dark card: keep its colours, only lift the overall level a little.
     const lift=Math.min(1.5, 245/Math.max(refMax,1));
     gain=()=>lift;
   }
-  // Apply gains, evaluating the surface on a coarse grid and interpolating (fast).
-  const SX=48, SY=Math.max(16,Math.round(48*H/W)), G=[];
+  // Apply gains, evaluated on a grid fine enough to follow a shadow's edge, interpolated in between.
+  const SX=paperMode?Math.min(360,W):48, SY=Math.max(paperMode?20:16,Math.round(SX*H/W)), G=[];
   for (let j=0;j<=SY;j++) for (let i=0;i<=SX;i++) G.push([gain(i/SX,j/SY,0),gain(i/SX,j/SY,1),gain(i/SX,j/SY,2)]);
   for (let y=0;y<H;y++){
     const fy=y/(H-1)*SY, j0=Math.min(SY-1,Math.floor(fy)), ty=fy-j0;
