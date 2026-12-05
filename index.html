@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261205090926">
+<meta name="amcard-build" content="20261205093004">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -554,7 +554,7 @@ async function tidyPhotos(list, st){
     }));
     const { cards: got } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"corners",images:srcs.map(c=>({media_type:"image/jpeg",data:b64(c)}))})});
     const payload=part.map((c,k)=>{
-      const photo=cardPhoto(srcs[k], got[k]?.corners, ()=>srcs[k]);
+      const photo=cardPhoto(srcs[k], got[k]?.corners, ()=>srcs[k], got[k]?.rotation);
       const r={id:c.id,confidence:c.confidence||"high",image:b64(photo,.82)}; for (const [f] of FIELDS) r[f]=clean(c[f]); return r;
     });
     await api("/cards",{method:"PUT",body:JSON.stringify({cards:payload})});
@@ -613,7 +613,8 @@ $("detailBackFile").addEventListener("change", async e=>{
     const r=res[0]||{};
     if (r.relation==="same_front"){ toast("That photo shows the front again. Turn the card over and try once more."); return; }
     if (r.relation==="no_card"){ toast("No card found in that photo. Try again."); return; }
-    const photo=cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), r.corners, ()=>back);
+    if (r.relation==="blank_back"){ toast("That side is completely blank, so it wasn't added."); return; }
+    const photo=cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), r.corners, ()=>back, r.rotation);
     // English on this side, another language on the saved front: this side becomes the card's photo.
     // English on this side and another language on the saved front: this side becomes the main photo, the old front the back.
     const swap = r.relation==="english_back" || (r.mainSide==="back" && r.relation!=="blank_back");
@@ -624,6 +625,17 @@ $("detailBackFile").addEventListener("change", async e=>{
   } catch(err){ if (err.message!=="locked") toast("Couldn't add the back: "+err.message); }
   finally { URL.revokeObjectURL(url); }
 });
+
+async function rotatePhoto(c, side){
+  const r=await fetch(side==="back" ? c.imageBackUrl : c.imageUrl); if (!r.ok) throw new Error("couldn't load the photo");
+  const u=URL.createObjectURL(await r.blob());
+  try {
+    const im=await loadImage(u);
+    const turned=rotateCanvas(draw(im,0,0,im.naturalWidth,im.naturalHeight,1600), 90);
+    await saveCards([{...c, [side==="back"?"imageBack":"image"]: b64(turned,.85)}]);
+    shareCache.delete(c.id);
+  } finally { URL.revokeObjectURL(u); }
+}
 
 /* ---------- full-screen photo ---------- */
 // The card is shown the right way up for however the phone is held, as large as fits;
@@ -698,6 +710,15 @@ function renderDetail(){
       for (const [u,cap] of [[c.imageUrl,"Front"],[c.imageBackUrl,"Back"]]){ const fig=document.createElement("figure"); const fc=document.createElement("figcaption"); fc.textContent=cap; fig.append(pic(u,cap+" of the card"),fc); sides.append(fig); }
       body.append(sides);
     } else body.append(pic(c.imageUrl,"Photo of the card"));
+    if (!state.editing){
+      // Manual fix for a photo that came out sideways or upside down: each tap turns it a quarter turn clockwise.
+      const rot=document.createElement("div"); rot.className="row"; rot.style.gap="4px";
+      const mk=(label,side)=>{ const b=document.createElement("button"); b.className="ghost"; b.textContent=label;
+        b.onclick=async()=>{ b.disabled=true; const t=b.textContent; b.textContent="Turning…"; try { await rotatePhoto(c, side); } catch(e){ if (e.message!=="locked") toast("Couldn't turn the photo: "+e.message); } b.disabled=false; b.textContent=t; }; return b; };
+      rot.append(mk(c.imageBackUrl ? "↻ Rotate front" : "↻ Rotate photo","front"));
+      if (c.imageBackUrl) rot.append(mk("↻ Rotate back","back"));
+      body.append(rot);
+    }
     if (!state.editing){
       const t=document.createElement("button"); t.className="ghost"; t.textContent="Straighten photo";
       t.onclick=async()=>{ t.disabled=true; t.textContent="Straightening…"; try { await tidyPhotos([c]); toast("Photo straightened"); } catch(e){ if (e.message!=="locked") toast("Couldn't straighten: "+e.message); t.disabled=false; t.textContent="Straighten photo"; } };
@@ -915,11 +936,12 @@ async function readBackPhoto(url, group, st, tag=""){
     res.forEach((r,k)=>{
       const card=fronts[part[k][0]];
       const rel=r.relation;
-      if (!["back","foreign_back","blank_back","english_back"].includes(rel)){ unturned++; return; }
+      if (rel==="blank_back"){ blank++; return; }   // completely blank: no back photo
+      if (!["back","foreign_back","english_back"].includes(rel)){ unturned++; return; }
       // Every reverse side is kept as a photo, whatever its language; details from it are merged in English.
       const bx=cropBox(img,backs[part[k][1]].box,.035);
       const src = bx ? draw(img,...bx,2000) : draw(img,0,0,img.naturalWidth,img.naturalHeight,2000);
-      const photo=cardPhoto(src, r.corners, ()=>crops[k]);
+      const photo=cardPhoto(src, r.corners, ()=>crops[k], r.rotation);
       if (rel==="english_back" || (r.mainSide==="back" && rel!=="blank_back")){
         // The name is in English only on the reverse: that side becomes the main photo, the other side the back.
         card.imageBack=card.image; card.backUrl=card.cropUrl;
@@ -929,7 +951,7 @@ async function readBackPhoto(url, group, st, tag=""){
         card.imageBack=b64(photo,.82); card.backUrl=photo.toDataURL("image/jpeg",.7);
         added++;
       }
-      if (rel!=="blank_back") for (const [fk] of CARD_FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
+      for (const [fk] of CARD_FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
       if (r.confidence==="low") card.confidence="low";
     });
   }
@@ -939,6 +961,7 @@ async function readBackPhoto(url, group, st, tag=""){
 function backsSummary(r){
   const parts=[`${r.added} back${r.added===1?"":"s"} added`];
   if (r.switched) parts.push(`${r.switched} card${r.switched===1?"":"s"} switched to the English side`);
+  if (r.blank) parts.push(`${r.blank} blank back${r.blank===1?"":"s"} left out`);
   if (r.unturned) parts.push(`${r.unturned} not turned over`);
   if (r.missing) parts.push(`${r.missing} not found in the backs photo`);
   return parts.join(", ");
@@ -1115,9 +1138,21 @@ function enhance(canvas){
   return canvas;
 }
 // Turn a source canvas plus corners into the saved card photo; without usable corners, keep the plain crop.
-function cardPhoto(src, corners, fallback){
-  try { if (quadOk(corners)) return enhance(warpCard(src, corners.map(Number))); } catch(e){}
-  return enhance(fallback());
+// Corners come in the order they appear in the photo; "rotation" (0/90/180/270, clockwise) says how far the
+// straightened card must turn for its text to read upright. Re-order the corners so the warp does that turn.
+function uprightCorners(q, rotation){
+  const k=((Number(rotation)||0)/90|0)%4, P=[0,1,2,3].map(i=>[+q[2*i],+q[2*i+1]]);
+  return [0,1,2,3].flatMap(i=>P[(i-k+4)%4]);
+}
+function rotateCanvas(c, rotation){
+  const k=((Number(rotation)||0)/90|0)%4; if (!k) return c;
+  const o=document.createElement("canvas"); o.width = k%2 ? c.height : c.width; o.height = k%2 ? c.width : c.height;
+  const x=o.getContext("2d"); x.translate(o.width/2,o.height/2); x.rotate(k*Math.PI/2); x.drawImage(c,-c.width/2,-c.height/2);
+  return o;
+}
+function cardPhoto(src, corners, fallback, rotation){
+  try { if (quadOk(corners)) return enhance(warpCard(src, uprightCorners(corners, rotation))); } catch(e){}
+  return enhance(rotateCanvas(fallback(), rotation));
 }
 
 // Read one photo of fronts: find every card, read each from its own close-up, keep a straightened photo.
@@ -1137,6 +1172,7 @@ async function readFrontPhoto(url, group, st, tag=""){
         const { corners, ...fields } = r;
         if (FIELDS.some(([f])=>clean(fields[f]))) cards[s+k]={...cards[s+k],...fields};
         cards[s+k].cropCorners = corners; // fractions of this card's crop, not of the whole photo
+        cards[s+k].cropRotation = r.rotation;
       });
     }
   }
@@ -1149,8 +1185,8 @@ async function readFrontPhoto(url, group, st, tag=""){
     const bx = cropBox(img,c.box,.015), bxRead = cropBox(img,c.box,.035);
     const plain = () => bx ? draw(img,...bx,1200) : draw(img,0,0,img.naturalWidth,img.naturalHeight,1200);
     const keep = quadOk(c.cropCorners) && bxRead
-      ? cardPhoto(draw(img,...bxRead,2000), c.cropCorners, plain)
-      : cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), c.corners, plain);
+      ? cardPhoto(draw(img,...bxRead,2000), c.cropCorners, plain, c.cropRotation ?? c.rotation)
+      : cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), c.corners, plain, c.rotation);
     card.image = b64(keep,.82); card.cropUrl = keep.toDataURL("image/jpeg",.7);
     // For matching the back: where the card lay in the photo, and a close-up of its front.
     card.groupId=group.id;
