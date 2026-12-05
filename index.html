@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261205094420">
+<meta name="amcard-build" content="20261205095524">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -366,11 +366,20 @@ const place = c => [c.city,c.country].filter(Boolean).join(", ");
 
 async function api(path, opts={}){
   // Reading steps (/scan) are retried twice on temporary trouble: no connection, Claude busy, a slow reply.
-  const tries = path==="/scan" ? 3 : 1;
+  // Saving a card (PUT /cards) is retried the same way; the server simply overwrites, so a repeat is harmless.
+  const retrying = path==="/scan" || (path==="/cards" && opts.method==="PUT");
+  const tries = retrying ? 3 : 1;
   for (let attempt=1;;attempt++){
     let res;
-    try { res = await fetch(API+path, { ...opts, headers: { "content-type":"application/json", "x-amcard-key": pass, ...(opts.headers||{}) } }); }
-    catch(e){ if (attempt<tries){ await new Promise(r=>setTimeout(r,4000*attempt)); continue; } throw new Error("No connection to AmCard. Check your internet and try again."); }
+    // Never wait forever: give up on a request after 2 minutes (then retry, if allowed).
+    const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(), 120000);
+    try { res = await fetch(API+path, { ...opts, signal: ctl.signal, headers: { "content-type":"application/json", "x-amcard-key": pass, ...(opts.headers||{}) } }); }
+    catch(e){
+      clearTimeout(timer);
+      if (attempt<tries){ await new Promise(r=>setTimeout(r,4000*attempt)); continue; }
+      throw new Error(e.name==="AbortError" ? "AmCard's server took too long to answer. Check your connection and try again." : "No connection to AmCard. Check your internet and try again.");
+    }
+    clearTimeout(timer);
     let body = null; try { body = await res.json(); } catch(e){}
     if (res.status===401 && path!=="/setup"){ lock("Wrong passphrase. Enter it again."); throw new Error("locked"); }
     if (!res.ok && attempt<tries && [408,429,500,502,503,504,546].includes(res.status)){ await new Promise(r=>setTimeout(r,4000*attempt)); continue; }
@@ -1309,20 +1318,36 @@ function renderQueue(){
   }
 }
 $("discardAll").onclick=()=>{ state.pending=[]; state.groups=[]; renderQueue(); };
-$("saveAll").onclick=async()=>{ $("saveAll").disabled=true; try { await saveCards([...state.pending]); } finally { $("saveAll").disabled=false; } };
+$("saveAll").onclick=async()=>{
+  const b=$("saveAll"); b.disabled=true; $("scanStatus").classList.remove("err");
+  try { await saveCards([...state.pending], t=>{ b.textContent=t; }); } catch(e){} finally { b.disabled=false; b.textContent="Save all"; }
+};
 
-async function saveCards(list){
+// Saves one card per request (its photos make each request large), shows progress, and keeps whatever
+// didn't save in the review list with the reason, so "Save all" can simply be tapped again.
+async function saveCards(list, progress){
   if (!list.length) return;
+  let done=0;
   try {
-    for (let i=0;i<list.length;i+=5){
-      const part=list.slice(i,i+5).map(c=>{ const r={id:c.id,confidence:c.confidence||"high"}; for (const [f] of FIELDS) r[f]=clean(c[f]); if (c.image) r.image=c.image; if (c.imageBack) r.imageBack=c.imageBack; if (c.removeBack) r.removeBack=true; return r; });
-      await api("/cards",{method:"PUT",body:JSON.stringify({cards:part})});
-      const ids=new Set(part.map(p=>p.id)); state.pending=state.pending.filter(c=>!ids.has(c.id));
+    for (const c of list){
+      if (progress) progress(`Saving ${done+1} of ${list.length}…`);
+      const r={id:c.id,confidence:c.confidence||"high"}; for (const [f] of FIELDS) r[f]=clean(c[f]);
+      if (c.image) r.image=c.image; if (c.imageBack) r.imageBack=c.imageBack; if (c.removeBack) r.removeBack=true;
+      await api("/cards",{method:"PUT",body:JSON.stringify({cards:[r]})});
+      state.pending=state.pending.filter(p=>p.id!==c.id); done++;
     }
     renderQueue(); await loadCards();
     toast(`Saved ${list.length} card${list.length>1?"s":""}`);
     if (!state.pending.length && !cap.batches.length && !$("scanSheet").hidden){ $("scanSheet").hidden=true; document.body.style.overflow=""; $("scanStatus").textContent=""; }
-  } catch(e){ if (e.message!=="locked") toast("Couldn't save: "+e.message); throw e; }
+  } catch(e){
+    if (done){ renderQueue(); loadCards().catch(()=>{}); }
+    if (e.message!=="locked"){
+      const msg=`Saved ${done} of ${list.length}. The next card didn't save: ${e.message}`;
+      toast(list.length>1 ? msg : "Couldn't save: "+e.message);
+      if (list.length>1){ const st=$("scanStatus"); st.textContent=msg+" Tap Save all to try again."; st.classList.add("err"); }
+    }
+    throw e;
+  }
 }
 
 /* ---------- backup ---------- */
