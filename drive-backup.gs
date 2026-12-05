@@ -18,7 +18,7 @@ const FOLDER_NAME = 'AmCard';
 const COLUMNS = [
   ['Name', c => [c.firstName, c.lastName].filter(Boolean).join(' ') || c.company || ''],
   ['Position', c => c.title], ['Company', c => c.company], ['Department', c => c.department],
-  ['Mobile', c => c.mobile], ['Office phone', c => c.phone], ['Email', c => c.email], ['Other email', c => c.email2],
+  ['Mobile', c => c.mobile], ['Office phone', c => c.phone], ['Fax', c => c.fax], ['Email', c => c.email], ['Other email', c => c.email2],
   ['Website', c => c.website], ['Address', c => c.address], ['City', c => c.city], ['Country', c => c.country],
   ['Notes', c => c.notes], ['My notes', c => c.memo], ['Scanned', c => String(c.createdAt || '').slice(0, 10)],
 ];

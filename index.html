@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261205093004">
+<meta name="amcard-build" content="20261205094420">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -346,7 +346,7 @@ const $ = id => document.getElementById(id);
 // [key, label, kind, wide]  kind: "tel" | "email" | "url" | ""
 const FIELDS = [
   ["firstName","First name"],["lastName","Last name"],["title","Position"],["company","Company"],
-  ["department","Department"],["mobile","Mobile","tel"],["phone","Office phone","tel"],["email","Email","email"],
+  ["department","Department"],["mobile","Mobile","tel"],["phone","Office phone","tel"],["fax","Fax","fax"],["email","Email","email"],
   ["email2","Other email","email"],["website","Website","url"],["city","City"],["country","Country"],
   ["address","Address","",1],["notes","Notes on the card","",1],["memo","My notes","",1]
 ];
@@ -532,7 +532,7 @@ function factRow(label, value, kind){
   const r=document.createElement("div"); r.className="fact";
   const left=document.createElement("div"); left.style.minWidth="0";
   const k=document.createElement("div"); k.className="k"; k.textContent=label;
-  const v=document.createElement("div"); v.className="v"+(kind==="tel"||kind==="email"?" mono":""); v.textContent=value;
+  const v=document.createElement("div"); v.className="v"+(kind==="tel"||kind==="email"||kind==="fax"?" mono":""); v.textContent=value;
   left.append(k,v);
   const acts=document.createElement("div"); acts.className="acts";
   const cp=document.createElement("button"); cp.textContent="Copy"; cp.onclick=()=>copy(value,label);
@@ -672,7 +672,7 @@ document.addEventListener("keydown",e=>{ if (e.key==="Escape" && !$("viewer").hi
 const shareCache=new Map();
 function shareText(c){
   return [fullName(c), [c.title,c.company].filter(Boolean).join(", "),
-    c.mobile&&("Mobile: "+c.mobile), c.phone&&("Phone: "+c.phone), c.email&&("Email: "+c.email), c.email2&&("Email: "+c.email2),
+    c.mobile&&("Mobile: "+c.mobile), c.phone&&("Phone: "+c.phone), c.fax&&("Fax: "+c.fax), c.email&&("Email: "+c.email), c.email2&&("Email: "+c.email2),
     c.website&&("Web: "+c.website), c.address&&c.address].filter(Boolean).join("\n");
 }
 function prepareShare(c){
@@ -780,6 +780,7 @@ function vcardText(c, photo){
   if (c.title) L.push(`TITLE:${vEsc(c.title)}`);
   if (c.mobile) L.push(`TEL;TYPE=CELL:${c.mobile}`);
   if (c.phone) L.push(`TEL;TYPE=WORK:${c.phone}`);
+  if (c.fax) L.push(`TEL;TYPE=WORK,FAX:${c.fax}`);
   if (c.email) L.push(`EMAIL;TYPE=WORK:${c.email}`);
   if (c.email2) L.push(`EMAIL:${c.email2}`);
   if (c.website) L.push(`URL:${/^https?:/i.test(c.website)?c.website:"https://"+c.website}`);
@@ -856,9 +857,9 @@ function editForm(card, { onSave, onDiscard, onDelete }){
     const l=document.createElement("label"); l.className="f"+(wide?" wide":"");
     const s=document.createElement("span"); s.textContent=label;
     const inp=document.createElement(wide?"textarea":"input"); if(!wide) inp.type="text";
-    inp.id=`f-${card.id}-${f}`; inp.value=card[f]||""; if(kind==="tel"||kind==="email") inp.classList.add("mono"); if(wide) inp.rows=2;
+    inp.id=`f-${card.id}-${f}`; inp.value=card[f]||""; if(kind==="tel"||kind==="email"||kind==="fax") inp.classList.add("mono"); if(wide) inp.rows=2;
     if (kind==="email"){ inp.inputMode="email"; inp.autocapitalize="off"; }
-    if (kind==="tel") inp.inputMode="tel";
+    if (kind==="tel"||kind==="fax") inp.inputMode="tel";
     inp.addEventListener("input",()=>{ draft[f]=inp.value; card[f]=inp.value; });
     l.append(s,inp); g.append(l);
   }
@@ -1325,7 +1326,7 @@ async function saveCards(list){
 }
 
 /* ---------- backup ---------- */
-const CSV_COLS = [["firstName","First name"],["lastName","Last name"],["title","Position"],["company","Company"],["department","Department"],["mobile","Mobile"],["phone","Office phone"],["email","Email"],["email2","Other email"],["website","Website"],["address","Address"],["city","City"],["country","Country"],["notes","Notes on the card"],["memo","My notes"],["createdAt","Scanned"]];
+const CSV_COLS = [["firstName","First name"],["lastName","Last name"],["title","Position"],["company","Company"],["department","Department"],["mobile","Mobile"],["phone","Office phone"],["fax","Fax"],["email","Email"],["email2","Other email"],["website","Website"],["address","Address"],["city","City"],["country","Country"],["notes","Notes on the card"],["memo","My notes"],["createdAt","Scanned"]];
 function csvText(cards){
   const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
   return "﻿"+[CSV_COLS.map(c=>q(c[1])).join(","), ...cards.map(c=>CSV_COLS.map(([k])=>q(k==="createdAt"?String(c[k]||"").slice(0,10):c[k])).join(","))].join("\r\n");
