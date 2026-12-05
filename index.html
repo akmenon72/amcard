@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AmCard</title>
-<meta name="amcard-build" content="20261205084847">
+<meta name="amcard-build" content="20261205090819">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AmCard">
@@ -605,18 +605,19 @@ $("detailBackFile").addEventListener("change", async e=>{
     const r0=await fetch(c.imageUrl); const fu=URL.createObjectURL(await r0.blob());
     const fimg=await loadImage(fu); URL.revokeObjectURL(fu);
     const front=draw(fimg,0,0,fimg.naturalWidth,fimg.naturalHeight,1000);
+    const frontKeep=draw(fimg,0,0,fimg.naturalWidth,fimg.naturalHeight,1200);
     const img=await loadImage(url);
     const back=draw(img,0,0,img.naturalWidth,img.naturalHeight,1568);
     const fields=Object.fromEntries(CARD_FIELDS.map(([k])=>[k,clean(c[k])]));
     const { cards: res } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"backs",images:[{media_type:"image/jpeg",data:b64(front)},{media_type:"image/jpeg",data:b64(back)}],fronts:[fields]})});
     const r=res[0]||{};
     if (r.relation==="same_front"){ toast("That photo shows the front again. Turn the card over and try once more."); return; }
-    if (r.relation==="foreign_back"){ toast("That side isn't in English, so it wasn't added."); return; }
     if (r.relation==="no_card"){ toast("No card found in that photo. Try again."); return; }
     const photo=cardPhoto(draw(img,0,0,img.naturalWidth,img.naturalHeight,2600), r.corners, ()=>back);
     // English on this side, another language on the saved front: this side becomes the card's photo.
-    const upd = r.relation==="english_back" ? {...c, image:b64(photo,.82), removeBack:true} : {...c, imageBack:b64(photo,.82)};
-    if (r.relation==="back"||r.relation==="english_back") for (const [k] of CARD_FIELDS) if (typeof r[k]==="string") upd[k]=clean(r[k]);
+    // English on this side and another language on the saved front: this side becomes the main photo, the old front the back.
+    const upd = r.relation==="english_back" ? {...c, image:b64(photo,.82), imageBack:b64(frontKeep,.82)} : {...c, imageBack:b64(photo,.82)};
+    if (r.relation!=="blank_back") for (const [k] of CARD_FIELDS) if (typeof r[k]==="string") upd[k]=clean(r[k]);
     await saveCards([upd]);
     toast(r.relation==="english_back" ? "Switched the card to its English side." : r.relation==="back" ? "Back added. New details from it are on the card." : "Back photo added.");
   } catch(err){ if (err.message!=="locked") toast("Couldn't add the back: "+err.message); }
@@ -912,27 +913,23 @@ async function readBackPhoto(url, group, st, tag=""){
     const { cards: res } = await api("/scan",{method:"POST",body:JSON.stringify({mode:"backs",images,fronts:frontFields})});
     res.forEach((r,k)=>{
       const card=fronts[part[k][0]];
-      if (r.relation==="back"){
-        const bx=cropBox(img,backs[part[k][1]].box,.035);
-        const src = bx ? draw(img,...bx,2000) : draw(img,0,0,img.naturalWidth,img.naturalHeight,2000);
-        const photo=cardPhoto(src, r.corners, ()=>crops[k]);
-        card.imageBack=b64(photo,.82); card.backUrl=photo.toDataURL("image/jpeg",.7);
-        for (const [fk] of CARD_FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
-        if (r.confidence==="low") card.confidence="low";
-        added++;
-      } else if (r.relation==="english_back"){
-        // The front was in another language: the English side becomes the card, the other side is dropped.
-        const bx=cropBox(img,backs[part[k][1]].box,.035);
-        const src = bx ? draw(img,...bx,2000) : draw(img,0,0,img.naturalWidth,img.naturalHeight,2000);
-        const photo=cardPhoto(src, r.corners, ()=>crops[k]);
+      const rel=r.relation;
+      if (!["back","foreign_back","blank_back","english_back"].includes(rel)){ unturned++; return; }
+      // Every reverse side is kept as a photo, whatever its language; details from it are merged in English.
+      const bx=cropBox(img,backs[part[k][1]].box,.035);
+      const src = bx ? draw(img,...bx,2000) : draw(img,0,0,img.naturalWidth,img.naturalHeight,2000);
+      const photo=cardPhoto(src, r.corners, ()=>crops[k]);
+      if (rel==="english_back"){
+        // The front is in another language: the English side becomes the main photo, the other side the back.
+        card.imageBack=card.image; card.backUrl=card.cropUrl;
         card.image=b64(photo,.82); card.cropUrl=photo.toDataURL("image/jpeg",.7);
-        delete card.imageBack; delete card.backUrl;
-        for (const [fk] of CARD_FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
-        if (r.confidence==="low") card.confidence="low";
         switched++;
-      } else if (r.relation==="foreign_back") foreign++;
-      else if (r.relation==="blank_back") blank++;
-      else unturned++;
+      } else {
+        card.imageBack=b64(photo,.82); card.backUrl=photo.toDataURL("image/jpeg",.7);
+        added++;
+      }
+      if (rel!=="blank_back") for (const [fk] of CARD_FIELDS) if (typeof r[fk]==="string") card[fk]=clean(r[fk]);
+      if (r.confidence==="low") card.confidence="low";
     });
   }
   group.backsDone=true;
@@ -941,8 +938,6 @@ async function readBackPhoto(url, group, st, tag=""){
 function backsSummary(r){
   const parts=[`${r.added} back${r.added===1?"":"s"} added`];
   if (r.switched) parts.push(`${r.switched} card${r.switched===1?"":"s"} switched to the English side`);
-  if (r.foreign) parts.push(`${r.foreign} back${r.foreign===1?"":"s"} in another language skipped`);
-  if (r.blank) parts.push(`${r.blank} blank back${r.blank===1?"":"s"} skipped`);
   if (r.unturned) parts.push(`${r.unturned} not turned over`);
   if (r.missing) parts.push(`${r.missing} not found in the backs photo`);
   return parts.join(", ");
@@ -1231,7 +1226,7 @@ async function startReading(){
       bt.error="";
       const found=await readFrontPhoto(bt.front, group, st, tag);
       cards+=found;
-      if (bt.back && found){ const r=await readBackPhoto(bt.back, group, st, tag); withBack+=r.added; switched+=r.switched; foreign+=r.foreign; }
+      if (bt.back && found){ const r=await readBackPhoto(bt.back, group, st, tag); withBack+=r.added+r.switched; switched+=r.switched; foreign+=r.foreign; }
       [bt.front,bt.back].forEach(u=>u&&URL.revokeObjectURL(u));
       cap.batches=cap.batches.filter(x=>x!==bt);          // done: off the list
       if (!found) { st.textContent=`${tag}no cards found.`; }
@@ -1246,7 +1241,7 @@ async function startReading(){
   cap.busy=false;
   cap.step = cap.batches.length ? "more" : "front";
   renderCapture(); renderQueue();
-  const done=`Read ${cards} card${cards===1?"":"s"}${withBack?`, ${withBack} with a back`:""}${switched?`, ${switched} switched to the English side`:""}${foreign?`, ${foreign} back${foreign===1?"":"s"} in another language skipped`:""}.`;
+  const done=`Read ${cards} card${cards===1?"":"s"}${withBack?`, ${withBack} with a back`:""}${switched?`, ${switched} switched to the English side`:""}.`;
   if (failed){ st.textContent=`${done} ${failed} batch${failed===1?"":"es"} couldn't be read (see above). Tap the read button to try again, or Remove them.`; st.classList.add("err"); }
   else st.textContent = cards ? `${done} Check them below, then tap Save all.` : "No business cards found in those photos.";
 }
